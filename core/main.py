@@ -64,8 +64,31 @@ async def lifespan(app: FastAPI):
     #   - Live2D 模型扫描（os.walk 17 个模型）
     #   - embedder 预热（bge 模型懒加载，预热后第一次聊天不再 +3 秒）
     asyncio.create_task(_startup_background_work())
-    yield
-    shutdown_scheduler()
+    # WAL 低频检查点：防止长跑后 wal 文件膨胀（每 5 分钟 TRUNCATE 一次）
+    wal_task = asyncio.create_task(_wal_checkpoint_loop())
+    try:
+        yield
+    finally:
+        wal_task.cancel()
+        try:
+            await wal_task
+        except asyncio.CancelledError:
+            pass
+        shutdown_scheduler()
+
+
+# WAL 检查点间隔（秒）
+WAL_CHECKPOINT_INTERVAL = 300
+
+
+async def _wal_checkpoint_loop():
+    """低频把 WAL 落主库并截断；失败只告警，不影响服务。"""
+    while True:
+        await asyncio.sleep(WAL_CHECKPOINT_INTERVAL)
+        try:
+            await asyncio.to_thread(db.wal_checkpoint, "TRUNCATE")
+        except Exception as e:
+            print(f"[warn] WAL 检查点失败: {e}")
 
 
 async def _startup_background_work():

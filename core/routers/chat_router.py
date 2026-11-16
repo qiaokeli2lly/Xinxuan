@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -70,6 +71,11 @@ _SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+
+# 流式背压：生产者（LLM 拉取）→ 有界队列 → 消费者（SSE 输出）
+_STREAM_QUEUE_MAXSIZE = 64
+# 队列空转超过该秒数就发一次 SSE 注释心跳，避免代理/客户端判定连接超时
+_STREAM_HEARTBEAT_SEC = 15
 
 
 def _sse_pack(obj) -> str:
@@ -294,7 +300,8 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks):
 
 
 @router.post("/chat/stream")
-async def chat_stream(req: ChatRequest, background_tasks: BackgroundTasks):
+async def chat_stream(req: ChatRequest, background_tasks: BackgroundTasks,
+                      request: Request):
     """SSE 流式对话接口。"""
     if req.session_id is None:
         sid = await db.acreate_session(title=req.message[:20] or "未命名会话")
@@ -395,14 +402,51 @@ async def chat_stream(req: ChatRequest, background_tasks: BackgroundTasks):
 
     async def _stream_out():
         full_reply_chunks: list[str] = []
+        # 有界队列：消费者慢（客户端网络差）时 queue.put 阻塞，把背压传导给 LLM 拉取
+        queue: asyncio.Queue = asyncio.Queue(maxsize=_STREAM_QUEUE_MAXSIZE)
+
+        async def _produce():
+            try:
+                async for chunk in llm_provider.chat_stream(
+                        messages, out_full=full_reply_chunks):
+                    await queue.put(("text", chunk))
+            except HTTPException as e:
+                await queue.put(("text", f"【系统错误】{e.detail}"))
+            except Exception as e:
+                await queue.put(("text", f"【系统错误】{e}"))
+            finally:
+                # 队列已满且消费者已断开时 await 会永久挂起，改为非阻塞投递
+                try:
+                    queue.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+
+        producer = asyncio.create_task(_produce())
+        disconnected = False
         try:
-            async for chunk in llm_provider.chat_stream(
-                    messages, out_full=full_reply_chunks):
-                yield _sse_pack({"text": chunk})
-        except HTTPException as e:
-            yield _sse_pack({"text": f"【系统错误】{e.detail}"})
-        except Exception as e:
-            yield _sse_pack({"text": f"【系统错误】{e}"})
+            while True:
+                if await request.is_disconnected():
+                    disconnected = True
+                    break
+                try:
+                    item = await asyncio.wait_for(
+                        queue.get(), timeout=_STREAM_HEARTBEAT_SEC)
+                except asyncio.TimeoutError:
+                    # SSE 注释帧：不产生事件，只保活
+                    yield ":\n\n"
+                    continue
+                if item is None:
+                    break
+                yield _sse_pack({"text": item[1]})
+        finally:
+            # 客户端断开或正常结束都要停掉生产者，避免继续拉取 LLM
+            if not producer.done():
+                producer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await producer
+
+        if disconnected:
+            return
 
         raw_reply = "".join(full_reply_chunks)
         final_reply = raw_reply

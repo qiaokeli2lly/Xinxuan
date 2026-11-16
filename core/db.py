@@ -21,7 +21,22 @@ def get_conn() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS};")
+    # 显式声明自动检查点阈值（默认值即 1000 页），避免被外部 PRAGMA 意外关闭
+    conn.execute("PRAGMA wal_autocheckpoint=1000;")
     return conn
+
+
+def wal_checkpoint(mode: str = "TRUNCATE") -> tuple | None:
+    """执行一次 WAL 检查点（默认 TRUNCATE：落主库并把 wal 文件截断到 0）。
+
+    供 main.py 的低频后台任务调用；返回 (busy, log_pages, checkpointed_pages)。
+    """
+    conn = get_conn()
+    try:
+        row = conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
+        return tuple(row) if row is not None else None
+    finally:
+        conn.close()
 
 
 @contextlib.contextmanager
