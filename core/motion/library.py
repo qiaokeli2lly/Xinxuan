@@ -124,6 +124,9 @@ def build_library():
     lib["shy"] = CompositePrimitive("shy", [ChildLink(lib["p_shy_pitch"]), ChildLink(lib["p_shy_roll"]), ChildLink(lib["p_blush"], offset=0.2)])
     lib["nod"] = CompositePrimitive("nod", [ChildLink(lib["p_nod_pitch"])])
     lib["greet"] = CompositePrimitive("greet", [ChildLink(lib["nod"]), ChildLink(lib["p_blink"], offset=0.5), ChildLink(lib["p_shy_roll"], offset=0.2, weight=0.4)])
+    # blink（眨眼）：关键词"眨眼/wink"的直接落点。此前只有 p_blink 基元，
+    # 关键词命中后既不在库也不在 VALID_ACTIONS，必然失败；这里补上独立动作实现。
+    lib["blink"] = CompositePrimitive("blink", [ChildLink(lib["p_blink"])])
     # wave（挥手）：半身模型没有手臂参数，用头部 + 身体的左右摆动模拟招手节奏
     lib["p_wave_roll"] = ParamPrimitive("p_wave_roll", 1.2, priority=6, tracks=[ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.2, 12.0), Keyframe(0.45, -8.0), Keyframe(0.7, 10.0), Keyframe(1.0, 0.0)], "add")])
     lib["p_wave_body"] = ParamPrimitive("p_wave_body", 1.2, priority=6, tracks=[ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, 5.0), Keyframe(0.65, -4.0), Keyframe(1.0, 0.0)], "add")])

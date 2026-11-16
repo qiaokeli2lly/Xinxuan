@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +15,17 @@ from pathlib import Path
 from .model_inspector import extract_model_parameters
 from .semantic_standards import ACTION_TO_PARAMS
 from .specs import STANDARD_PARAMS
+
+_LOG = logging.getLogger(__name__)
+
+# ---- 参数能力可观测性（P0-4：体检失败会默认全支持，必须可被外部看到）----
+# profiles.json 缺失次数：缺失即抛 FileNotFoundError，计数仅用于诊断
+profiles_missing_total = 0
+# 体检失败次数（无法拿到真实参数 ID）
+inspect_failed_total = 0
+# 当前是否处于"全支持降级模式"：体检不可用时 profile 回落到默认映射，
+# 所有语义都按支持处理。每次 build_model_profile() 刷新。
+degraded_full_support = False
 
 # 语义参数缺失 → 替代语义（按顺序取第一个可用的）
 FALLBACK_RULES = {
@@ -85,16 +97,48 @@ def active_model_path() -> Path | None:
     return path if path.is_file() else None
 
 
-def load_profiles() -> dict:
-    """读取手写的 profiles.json；不存在时返回空字典。
+def _normalize_profiles(data: dict) -> dict:
+    """把能力清单归一化为下游唯一消费格式 {模型名: {语义名: 参数ID | None}}。
 
-    结构：{"模型名": {"语义名": "真实参数ID 或 null"}}
+    新结构 supported/unsupported/ranges 只是表达方式，真正的语义→参数对应
+    仍取自静态默认表；全程不读体检结果（体检只做校验，不能覆盖 profiles）。
+    已是旧格式（语义名→参数ID|null）的条目原样透传。
     """
+    models = data.get("models") if isinstance(data.get("models"), dict) else data
+    normalized: dict = {}
+    for model_name, entry in models.items():
+        if not isinstance(entry, dict):
+            continue
+        if "supported" not in entry and "unsupported" not in entry:
+            normalized[model_name] = entry
+            continue
+        supported = {str(v) for v in (entry.get("supported") or [])}
+        unsupported = {str(v) for v in (entry.get("unsupported") or [])}
+        normalized[model_name] = {
+            semantic: (param if param in supported and param not in unsupported else None)
+            for semantic, param in DEFAULT_SEMANTIC_TO_PARAM.items()
+        }
+    return normalized
+
+
+def load_profiles() -> dict:
+    """读取 profiles.json（参数能力的静态真相源）并归一化为语义映射。
+
+    文件缺失直接抛 FileNotFoundError（消息带期望绝对路径），由 main.py
+    lifespan 在启动阶段暴露；不再返回空 dict 静默降级。
+    """
+    global profiles_missing_total
+    if not _PROFILE_PATH.is_file():
+        profiles_missing_total += 1
+        raise FileNotFoundError(
+            "profiles.json 缺失（参数能力静态真相源），期望路径: "
+            f"{_PROFILE_PATH}（profiles_missing_total={profiles_missing_total}）")
+
     data = _read_json(_PROFILE_PATH)
     if not isinstance(data, dict):
-        return {}
-    models = data.get("models")
-    return models if isinstance(models, dict) else data
+        raise ValueError(
+            f"profiles.json 无法解析或根节点不是对象: {_PROFILE_PATH}")
+    return _normalize_profiles(data)
 
 
 def _profile_names(model_path: Path | None) -> list[str]:
@@ -106,14 +150,25 @@ def _profile_names(model_path: Path | None) -> list[str]:
 
 @lru_cache(maxsize=8)
 def _model_param_ids(model_path: str, mtime: float) -> frozenset:
+    global inspect_failed_total
     try:
         return frozenset(extract_model_parameters(model_path))
-    except Exception:
+    except Exception as e:
+        inspect_failed_total += 1
+        _LOG.warning(
+            "模型参数体检失败，参数能力退回全支持降级模式；模型: %s（%s: %s）"
+            "（inspect_failed_total=%d）",
+            model_path, type(e).__name__, e, inspect_failed_total)
         return frozenset()
 
 
 def build_model_profile() -> dict:
-    """生成 {语义: 真实参数ID | None}，用于判断当前模型是否支持。"""
+    """生成 {语义: 真实参数ID | None}，用于判断当前模型是否支持。
+
+    体检不可用时 profile 会回落到 DEFAULT_SEMANTIC_TO_PARAM（全支持），
+    这个状态同步写进模块级 degraded_full_support，供 /state 与启动日志读取。
+    """
+    global degraded_full_support
     model_path = active_model_path()
     overrides: dict = {}
     profiles = load_profiles()
@@ -128,6 +183,8 @@ def build_model_profile() -> dict:
         ids = _model_param_ids(str(model_path), model_path.stat().st_mtime)
         param_ids = ids if ids else None
 
+    degraded_full_support = param_ids is None
+
     profile: dict = {}
     for semantic, default_id in DEFAULT_SEMANTIC_TO_PARAM.items():
         if semantic in overrides:
@@ -137,6 +194,17 @@ def build_model_profile() -> dict:
         else:
             profile[semantic] = default_id
     return profile
+
+
+def capability_state() -> dict:
+    """参数能力的可观测状态（只读，不触发体检，供 /state 与启动日志使用）。"""
+    model_path = active_model_path()
+    return {
+        "degraded_full_support": degraded_full_support,
+        "profiles_missing_total": profiles_missing_total,
+        "inspect_failed_total": inspect_failed_total,
+        "model": model_path.name if model_path else None,
+    }
 
 
 def silent_fallback_plan(action_id: str, profile: dict) -> list[dict]:

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 try:
     from .. import db, context, novel_injector, scan_models, vector_store
     from ..config import settings
+    from ..motion.fallback_rules import capability_state
     from ..services import memory_service
     from ..services.chat_service import emotion_from_pad, get_state_panel
 except ImportError:  # 允许在 core 目录下以脚本方式直接运行
@@ -25,6 +26,7 @@ except ImportError:  # 允许在 core 目录下以脚本方式直接运行
     import scan_models
     import vector_store
     from config import settings
+    from motion.fallback_rules import capability_state
     from services import memory_service
     from services.chat_service import emotion_from_pad, get_state_panel
 
@@ -99,6 +101,8 @@ def get_state():
         "personality": db.get_personality(),
         "agent_state": state,
         "emotion": emotion_from_pad(state),
+        # 参数能力可观测性：体检失败会进入全支持降级模式，这里必须能看见
+        "motion_capability": capability_state(),
     }
 
 

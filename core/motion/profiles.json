@@ -1,0 +1,182 @@
+{
+  "_comment": "参数能力静态真相源。supported/unsupported 由人工确认，体检结果只用于校验，不会覆盖本文件。ranges 为 Cubism 标准参数的驱动范围（min/max），供后续裁剪使用。",
+  "薇薇安": {
+    "supported": [
+      "ParamAngleX",
+      "ParamAngleY",
+      "ParamAngleZ",
+      "ParamEyeLOpen",
+      "ParamEyeROpen",
+      "ParamEyeLSmile",
+      "ParamEyeRSmile",
+      "ParamBrowLY",
+      "ParamBrowRY",
+      "ParamEyeBallX",
+      "ParamEyeBallY",
+      "ParamMouthForm",
+      "ParamMouthOpenY",
+      "ParamCheek",
+      "ParamBreath",
+      "ParamBodyAngleX",
+      "ParamBodyAngleY",
+      "ParamBodyAngleZ"
+    ],
+    "unsupported": [
+      "ParamArmLA",
+      "ParamArmRA",
+      "ParamLegL",
+      "ParamLegR"
+    ],
+    "ranges": {
+      "ParamAngleX": {"min": -30, "max": 30},
+      "ParamAngleY": {"min": -30, "max": 30},
+      "ParamAngleZ": {"min": -30, "max": 30},
+      "ParamEyeLOpen": {"min": 0, "max": 1},
+      "ParamEyeROpen": {"min": 0, "max": 1},
+      "ParamEyeBallX": {"min": -1, "max": 1},
+      "ParamEyeBallY": {"min": -1, "max": 1},
+      "ParamMouthOpenY": {"min": 0, "max": 1},
+      "ParamMouthForm": {"min": -1, "max": 1},
+      "ParamCheek": {"min": 0, "max": 1},
+      "ParamBrowLY": {"min": -1, "max": 1},
+      "ParamBrowRY": {"min": -1, "max": 1},
+      "ParamBodyAngleX": {"min": -10, "max": 10},
+      "ParamBodyAngleY": {"min": -10, "max": 10},
+      "ParamBodyAngleZ": {"min": -10, "max": 10},
+      "ParamBreath": {"min": 0, "max": 1}
+    }
+  },
+  "猫女": {
+    "supported": [
+      "ParamAngleX",
+      "ParamAngleY",
+      "ParamAngleZ",
+      "ParamEyeLOpen",
+      "ParamEyeROpen",
+      "ParamEyeLSmile",
+      "ParamEyeRSmile",
+      "ParamBrowLY",
+      "ParamBrowRY",
+      "ParamEyeBallX",
+      "ParamEyeBallY",
+      "ParamMouthForm",
+      "ParamMouthOpenY",
+      "ParamCheek",
+      "ParamBreath",
+      "ParamBodyAngleX",
+      "ParamBodyAngleY",
+      "ParamBodyAngleZ"
+    ],
+    "unsupported": [
+      "ParamArmLA",
+      "ParamArmRA",
+      "ParamLegL",
+      "ParamLegR"
+    ],
+    "ranges": {
+      "ParamAngleX": {"min": -30, "max": 30},
+      "ParamAngleY": {"min": -30, "max": 30},
+      "ParamAngleZ": {"min": -30, "max": 30},
+      "ParamEyeLOpen": {"min": 0, "max": 1},
+      "ParamEyeROpen": {"min": 0, "max": 1},
+      "ParamEyeBallX": {"min": -1, "max": 1},
+      "ParamEyeBallY": {"min": -1, "max": 1},
+      "ParamMouthOpenY": {"min": 0, "max": 1},
+      "ParamMouthForm": {"min": -1, "max": 1},
+      "ParamCheek": {"min": 0, "max": 1},
+      "ParamBrowLY": {"min": -1, "max": 1},
+      "ParamBrowRY": {"min": -1, "max": 1},
+      "ParamBodyAngleX": {"min": -10, "max": 10},
+      "ParamBodyAngleY": {"min": -10, "max": 10},
+      "ParamBodyAngleZ": {"min": -10, "max": 10},
+      "ParamBreath": {"min": 0, "max": 1}
+    }
+  },
+  "简": {
+    "supported": [
+      "ParamAngleX",
+      "ParamAngleY",
+      "ParamAngleZ",
+      "ParamEyeLOpen",
+      "ParamEyeROpen",
+      "ParamEyeLSmile",
+      "ParamEyeRSmile",
+      "ParamBrowLY",
+      "ParamBrowRY",
+      "ParamEyeBallX",
+      "ParamEyeBallY",
+      "ParamMouthForm",
+      "ParamMouthOpenY",
+      "ParamBreath"
+    ],
+    "unsupported": [
+      "ParamCheek",
+      "ParamBodyAngleX",
+      "ParamBodyAngleY",
+      "ParamBodyAngleZ",
+      "ParamArmLA",
+      "ParamArmRA",
+      "ParamLegL",
+      "ParamLegR"
+    ],
+    "ranges": {
+      "ParamAngleX": {"min": -30, "max": 30},
+      "ParamAngleY": {"min": -30, "max": 30},
+      "ParamAngleZ": {"min": -30, "max": 30},
+      "ParamEyeLOpen": {"min": 0, "max": 1},
+      "ParamEyeROpen": {"min": 0, "max": 1},
+      "ParamEyeBallX": {"min": -1, "max": 1},
+      "ParamEyeBallY": {"min": -1, "max": 1},
+      "ParamMouthOpenY": {"min": 0, "max": 1},
+      "ParamMouthForm": {"min": -1, "max": 1},
+      "ParamBrowLY": {"min": -1, "max": 1},
+      "ParamBrowRY": {"min": -1, "max": 1},
+      "ParamBreath": {"min": 0, "max": 1}
+    }
+  },
+  "艾莲": {
+    "supported": [
+      "ParamAngleX",
+      "ParamAngleY",
+      "ParamAngleZ",
+      "ParamEyeLOpen",
+      "ParamEyeROpen",
+      "ParamEyeLSmile",
+      "ParamEyeRSmile",
+      "ParamBrowLY",
+      "ParamBrowRY",
+      "ParamEyeBallX",
+      "ParamEyeBallY",
+      "ParamMouthForm",
+      "ParamMouthOpenY",
+      "ParamBreath",
+      "ParamBodyAngleX",
+      "ParamBodyAngleY",
+      "ParamBodyAngleZ"
+    ],
+    "unsupported": [
+      "ParamCheek",
+      "ParamArmLA",
+      "ParamArmRA",
+      "ParamLegL",
+      "ParamLegR"
+    ],
+    "ranges": {
+      "ParamAngleX": {"min": -30, "max": 30},
+      "ParamAngleY": {"min": -30, "max": 30},
+      "ParamAngleZ": {"min": -30, "max": 30},
+      "ParamEyeLOpen": {"min": 0, "max": 1},
+      "ParamEyeROpen": {"min": 0, "max": 1},
+      "ParamEyeBallX": {"min": -1, "max": 1},
+      "ParamEyeBallY": {"min": -1, "max": 1},
+      "ParamMouthOpenY": {"min": 0, "max": 1},
+      "ParamMouthForm": {"min": -1, "max": 1},
+      "ParamBrowLY": {"min": -1, "max": 1},
+      "ParamBrowRY": {"min": -1, "max": 1},
+      "ParamBodyAngleX": {"min": -10, "max": 10},
+      "ParamBodyAngleY": {"min": -10, "max": 10},
+      "ParamBodyAngleZ": {"min": -10, "max": 10},
+      "ParamBreath": {"min": 0, "max": 1}
+    }
+  }
+}

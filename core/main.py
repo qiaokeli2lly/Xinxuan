@@ -19,6 +19,8 @@ try:
     from . import db
     from . import scan_models
     from .services import chat_service
+    from .motion.fallback_rules import (
+        build_model_profile, capability_state, load_profiles)
     from .routers import save_router, memory_router, chat_router, misc_router, \
         action_router
 except ImportError:
@@ -26,6 +28,8 @@ except ImportError:
     import db
     import scan_models
     from services import chat_service
+    from motion.fallback_rules import (
+        build_model_profile, capability_state, load_profiles)
     from routers import save_router, memory_router, chat_router, misc_router, \
         action_router
 
@@ -37,6 +41,11 @@ async def lifespan(app: FastAPI):
             '缺少 DEEPSEEK_API_KEY，请执行：setx DEEPSEEK_API_KEY "sk-..." 后重开终端'
         )
     db.init_db()
+    # 参数能力清单（静态真相源）：启动即读一次，缺失会在启动日志里 WARN + 计数
+    load_profiles()
+    # 启动时确定一次参数能力：体检失败会进入"全支持降级模式"，日志与 /state 都能看见
+    build_model_profile()
+    print(f"[startup] 动作参数能力: {capability_state()}")
     # 崩溃恢复：上次进程可能停在 ingesting，启动时复位为 idle
     chat_service._reset_brain_state()
     # ---------- 冷启动默认存档 ----------
