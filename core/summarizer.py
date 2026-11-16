@@ -20,7 +20,11 @@ _SUMMARY_PROMPT = (
 
 
 def _llm_summarize(text: str) -> str:
-    """独立 httpx 调 DeepSeek，避免从 main 导入造成循环依赖。"""
+    """独立 httpx 调 DeepSeek，避免从 main 导入造成循环依赖。
+
+   使用同步 httpx.Client 是 P1-1 阻塞源：最长 60s 的网络等待会卡死事件循环。
+     → 已由 _llm_summarize_async 取代，本函数保留仅为向后兼容（不再被内部调用）。
+    """
     resp = httpx.post(
         "https://api.deepseek.com/chat/completions",
         headers={"Authorization": f"Bearer {settings.deepseek_api_key}"},
@@ -35,6 +39,27 @@ def _llm_summarize(text: str) -> str:
     )
     resp.raise_for_status()
     return resp.json()["choices"][0]["message"]["content"]
+
+
+async def _llm_summarize_async(text: str) -> str:
+    """异步版 DeepSeek 摘要（P1-1 根治）：httpx.AsyncClient + trust_env=False。
+
+   不再用同步 httpx.Client 阻塞事件循环。
+    """
+    async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
+        resp = await client.post(
+            "https://api.deepseek.com/chat/completions",
+            headers={"Authorization": f"Bearer {settings.deepseek_api_key}"},
+            json={
+                "model": "deepseek-chat",
+                "messages": [
+                    {"role": "system", "content": _SUMMARY_PROMPT},
+                    {"role": "user", "content": text},
+                ],
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
 
 
 def _messages_of_date(target_date: str) -> dict[str, list[dict]]:
@@ -71,8 +96,12 @@ def _has_summary_message(session_id: str, target_date: str) -> bool:
     return n > 0
 
 
-def summarize_date(target_date: str | None = None) -> dict:
-    """把一天内的原文消息压缩成摘要记忆，写入 memories 表。幂等。"""
+async def summarize_date(target_date: str | None = None) -> dict:
+    """把一天内的原文消息压缩成摘要记忆，写入 memories 表。幂等。
+
+    P1-1：改为 async，网络请求走 _llm_summarize_async，不再阻塞事件循环。
+    函数名与参数签名不变（仅 def→async def，调用方改为 await）。
+    """
     if target_date is None:
         target_date = (date.today() - timedelta(days=1)).isoformat()
 
@@ -87,7 +116,7 @@ def summarize_date(target_date: str | None = None) -> dict:
             continue  # 太少不值得摘要
         text = "\n".join(f"{m['role']}: {m['content']}" for m in msgs)
         try:
-            raw = _llm_summarize(text)
+            raw = await _llm_summarize_async(text)
             lines = [ln.strip() for ln in raw.splitlines() if ln.strip()][:8]
             if not lines:
                 raise ValueError("LLM 返回为空")

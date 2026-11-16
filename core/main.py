@@ -126,7 +126,9 @@ async def _startup_catchup():
         end = date.fromisoformat(yesterday)
         d = start
         while d <= end:
-            summarize_date(d.isoformat())
+            # P1-1：summarize_date 已改 async（内部 httpx.AsyncClient），
+            # 这里直接 await，不再用同步调用阻塞事件循环。
+            await summarize_date(d.isoformat())
             set_last_summary_date(d.isoformat())
             d += timedelta(days=1)
 

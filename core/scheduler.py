@@ -53,7 +53,8 @@ def shutdown_scheduler() -> None:
 async def run_daily_summary_job() -> None:
     """每日摘要 job：捕获异常不抛出，避免调度器停触发。"""
     try:
-        result = await asyncio.to_thread(summarize_date, None)
+        # P1-1：summarize_date 已改 async（内部 httpx.AsyncClient），直接 await。
+        result = await summarize_date(None)
         last_summary.set_last_summary_date(result["date"])
         print(f"[scheduler] 每日摘要完成: {result}", file=sys.stderr)
     except Exception as e:
