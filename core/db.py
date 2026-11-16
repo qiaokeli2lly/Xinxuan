@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -11,13 +12,45 @@ except ImportError:
 
 DB_PATH = os.path.join(settings.pet_data_dir, "pet.db")
 
+# 写锁等待上限（毫秒）：WAL 下多写者串行化时避免立刻抛 SQLITE_BUSY
+BUSY_TIMEOUT_MS = 5000
+
 
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=20)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS};")
     return conn
+
+
+@contextlib.contextmanager
+def write_transaction(conn: sqlite3.Connection | None = None):
+    """显式写事务：BEGIN IMMEDIATE → COMMIT，异常时 ROLLBACK。
+
+    WAL 下 deferred 事务若"先读后写"，把读锁升级成写锁时可能直接抛
+    SQLITE_BUSY_SNAPSHOT，而 busy_timeout 对该错误无效。BEGIN IMMEDIATE
+    在事务一开始就抢写锁，从根源上避免这个冲突。
+
+    传入 conn 时复用该连接（不负责关闭）；否则内部新建连接并在结束时关闭。
+    不支持嵌套：检测到已有事务直接报错，避免逻辑误用。
+    """
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_conn()
+    try:
+        if conn.in_transaction:
+            raise RuntimeError("write_transaction 不能嵌套使用")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+    finally:
+        if owns_conn:
+            conn.close()
 
 
 def init_db() -> None:
@@ -623,18 +656,27 @@ def _jsonable(obj):
     return obj
 
 
-def log_audit(action: str, target_type: str, target_id: str, reason: str = "", before_snapshot: dict | None = None) -> str:
+def log_audit(
+    action: str,
+    target_type: str,
+    target_id: str,
+    reason: str = "",
+    before_snapshot: dict | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> str:
     audit_id = f"aud_{uuid.uuid4().hex[:12]}"
     snap = json.dumps(_jsonable(before_snapshot or {}), ensure_ascii=False)
-    conn = get_conn()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO audit_log (audit_id, action, target_type, target_id, reason, before_snapshot, create_time) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (audit_id, action, target_type, target_id, reason, snap, _now()),
-            )
-    finally:
-        conn.close()
+    sql = (
+        "INSERT INTO audit_log (audit_id, action, target_type, target_id, reason,"
+        " before_snapshot, create_time) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    )
+    params = (audit_id, action, target_type, target_id, reason, snap, _now())
+    # 传入 conn 时复用调用方的写事务，保证「审计 + 业务写」原子提交
+    if conn is not None:
+        conn.execute(sql, params)
+        return audit_id
+    with write_transaction() as own_conn:
+        own_conn.execute(sql, params)
     return audit_id
 
 
@@ -659,15 +701,14 @@ def list_audit(target_type: str | None = None, limit: int = 50) -> list[dict]:
 
 def delete_memory(memory_id: str, confirm: bool = False, reason: str = "") -> dict:
     if confirm is not True: raise ValueError("删除需显式授权 confirm=True")
-    snap = get_memory(memory_id)
-    if snap is None: raise ValueError("memory 不存在")
-    audit_id = log_audit("delete_memory", "memory", memory_id, reason, before_snapshot=snap)
-    conn = get_conn()
-    try:
-        with conn:
-            conn.execute("DELETE FROM memories WHERE memory_id = ?", (memory_id,))
-    finally:
-        conn.close()
+    # 读快照 → 写审计 → 删除：同一写事务内完成，避免并发下快照与删除不一致
+    with write_transaction() as conn:
+        row = conn.execute(
+            "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)).fetchone()
+        if row is None: raise ValueError("memory 不存在")
+        audit_id = log_audit("delete_memory", "memory", memory_id, reason,
+                             before_snapshot=dict(row), conn=conn)
+        conn.execute("DELETE FROM memories WHERE memory_id = ?", (memory_id,))
     try:
         from .vector_store import remove_from_index
     except ImportError:
@@ -678,19 +719,13 @@ def delete_memory(memory_id: str, confirm: bool = False, reason: str = "") -> di
 
 def delete_profile_fact(fact_id: str, confirm: bool = False, reason: str = "") -> dict:
     if confirm is not True: raise ValueError("删除需显式授权 confirm=True")
-    conn = get_conn()
-    try:
-        row = conn.execute("SELECT * FROM user_profile WHERE fact_id = ?", (fact_id,)).fetchone()
-    finally:
-        conn.close()
-    if row is None: raise ValueError("profile_fact 不存在")
-    audit_id = log_audit("delete_profile_fact", "profile_fact", fact_id, reason, before_snapshot=dict(row))
-    conn = get_conn()
-    try:
-        with conn:
-            conn.execute("DELETE FROM user_profile WHERE fact_id = ?", (fact_id,))
-    finally:
-        conn.close()
+    with write_transaction() as conn:
+        row = conn.execute(
+            "SELECT * FROM user_profile WHERE fact_id = ?", (fact_id,)).fetchone()
+        if row is None: raise ValueError("profile_fact 不存在")
+        audit_id = log_audit("delete_profile_fact", "profile_fact", fact_id, reason,
+                             before_snapshot=dict(row), conn=conn)
+        conn.execute("DELETE FROM user_profile WHERE fact_id = ?", (fact_id,))
     return {"deleted": True, "audit_id": audit_id}
 
 
@@ -698,17 +733,16 @@ def delete_profile_fact(fact_id: str, confirm: bool = False, reason: str = "") -
 
 def add_avatar(emotion_tag: str, image_path: str, source_image_id: str = "") -> str:
     avatar_id = f"avt_{uuid.uuid4().hex[:12]}"
-    conn = get_conn()
-    try:
-        with conn:
-            row = conn.execute("SELECT MAX(version) AS v FROM avatars WHERE emotion_tag = ?", (emotion_tag,)).fetchone()
-            version = (row["v"] or 0) + 1
-            conn.execute(
-                "INSERT INTO avatars (avatar_id, emotion_tag, image_path, source_image_id, version, is_active) VALUES (?, ?, ?, ?, ?, 1)",
-                (avatar_id, emotion_tag, image_path, source_image_id, version),
-            )
-    finally:
-        conn.close()
+    # 先查当前最大版本再插入：读改写必须在同一写事务里，否则并发会出现版本号重复
+    with write_transaction() as conn:
+        row = conn.execute(
+            "SELECT MAX(version) AS v FROM avatars WHERE emotion_tag = ?",
+            (emotion_tag,)).fetchone()
+        version = (row["v"] or 0) + 1
+        conn.execute(
+            "INSERT INTO avatars (avatar_id, emotion_tag, image_path, source_image_id, version, is_active) VALUES (?, ?, ?, ?, ?, 1)",
+            (avatar_id, emotion_tag, image_path, source_image_id, version),
+        )
     return avatar_id
 
 
@@ -887,23 +921,20 @@ def create_save(save_name: str, live2d_model_path: str | None = None) -> dict:
     state = get_agent_state() or {}
     save_id = f"save_{uuid.uuid4().hex[:10]}"
     now = _now()
-    conn = get_conn()
-    try:
+    # 「清空旧激活 + 插入新存档」必须原子，否则并发会同时出现两个激活存档
+    with write_transaction() as conn:
         conn.execute("UPDATE saves SET is_active = 0 WHERE is_active = 1")
         conn.execute(
             "INSERT INTO saves (save_id, save_name, live2d_model_path, personality_json, pad_json, is_active, create_time, last_update) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
             (save_id, save_name, live2d_model_path, json.dumps(persona, ensure_ascii=False), json.dumps({k: state.get(k, 0.0) for k in ("pad_p", "pad_a", "pad_d")}, ensure_ascii=False), now, now),
         )
-        conn.commit()
-    finally:
-        conn.close()
     set_app_state("active_save_id", save_id)
     return {"save_id": save_id, "save_name": save_name, "live2d_model_path": live2d_model_path, "is_active": True}
 
 
 def switch_save(save_id: str, live2d_model_path: str | None = None) -> dict:
-    conn = get_conn()
-    try:
+    # 读目标存档 → 切激活 → 回写人格/PAD：整体读改写，必须锁在同一写事务里
+    with write_transaction() as conn:
         target = conn.execute("SELECT * FROM saves WHERE save_id = ?", (save_id,)).fetchone()
         if not target: raise ValueError(f"存档不存在: {save_id}")
         conn.execute("UPDATE saves SET is_active = 0 WHERE is_active = 1")
@@ -921,22 +952,15 @@ def switch_save(save_id: str, live2d_model_path: str | None = None) -> dict:
             sets = ", ".join(f"{k} = ?" for k in pad.keys())
             if sets:
                 conn.execute(f"UPDATE agent_state SET {sets}, last_update_time = ? WHERE id = 1", (*pad.values(), _now()))
-        conn.commit()
-    finally:
-        conn.close()
     set_app_state("active_save_id", save_id)
     active = get_active_save()
     return active or {"save_id": save_id, "save_name": target["save_name"], "live2d_model_path": live2d_model_path, "is_active": True}
 
 
 def update_save_model(save_id: str, live2d_model_path: str) -> bool:
-    conn = get_conn()
-    try:
+    with write_transaction() as conn:
         cur = conn.execute("UPDATE saves SET live2d_model_path = ?, last_update = ? WHERE save_id = ?", (live2d_model_path, _now(), save_id))
-        conn.commit()
         return cur.rowcount > 0
-    finally:
-        conn.close()
 
 
 def update_save_personality(save_id: str, **ocean_values) -> dict:
@@ -945,12 +969,8 @@ def update_save_personality(save_id: str, **ocean_values) -> dict:
         if k in ocean_values:
             persona[k] = float(ocean_values[k])
     now = _now()
-    conn = get_conn()
-    try:
+    with write_transaction() as conn:
         conn.execute("UPDATE saves SET personality_json = ?, last_update = ? WHERE save_id = ?", (json.dumps(persona, ensure_ascii=False), now, save_id))
-        conn.commit()
-    finally:
-        conn.close()
     active = get_active_save()
     if active and active["save_id"] == save_id:
         update_personality(**persona)
