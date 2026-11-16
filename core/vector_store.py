@@ -62,7 +62,7 @@ def _indexed_memory_ids() -> set[str]:
 
 def index_memory(memory_id: str, content: str, session_id: str | None) -> None:
     """幂等：已存在则先删后插；向量同时双写进 SQL memories.embedding 兜底。"""
-    emb = embedder.encode(content)
+    emb = embedder.get_embedder().encode(content)
     col = _collection()
     col.remove_texts(filter={"memory_id": memory_id})
     col.add_texts(
@@ -88,7 +88,7 @@ def _sql_fallback(k: int, session_id: str | None) -> list[dict]:
 def search(query: str, k: int = 5, session_id: str | None = None) -> list[dict]:
     """向量检索；simplevecdb 返回的是余弦距离，统一转成相似度（越大越像）。"""
     try:
-        qemb = embedder.encode(query)
+        qemb = embedder.get_embedder().encode(query)
         hits = _collection().similarity_search(qemb, k=max(k * 4, 50))
         out: list[dict] = []
         for doc, dist in hits:

@@ -112,7 +112,7 @@ def upsert_memory(
     """
     ensure_collection()
     client = _get_client()
-    semantic = embedder.encode(text)
+    semantic = embedder.get_embedder().encode(text)
     emotion = _pad_vector(pad)
     payload = {
         "memory_id": memory_id,
@@ -172,7 +172,7 @@ def search_memory(
     ensure_collection()
     client = _get_client()
 
-    semantic_q = embedder.encode(query_text)
+    semantic_q = embedder.get_embedder().encode(query_text)
     emotion_q = _pad_vector(current_pad)
 
     must = []
