@@ -4,6 +4,8 @@
     .venv\\Scripts\\python.exe test_psyche.py
 """
 
+import asyncio
+
 try:
     from . import db, psyche_engine, context
 except ImportError:  # 允许以脚本方式直接运行
@@ -16,7 +18,7 @@ def _brief(memories: list[dict]) -> list[tuple]:
     return [(m["content"][:12], m.get("pad_p")) for m in memories]
 
 
-def main() -> None:
+async def main() -> None:
     db.init_db()
 
     print("== 当前人格基线 ==")
@@ -27,7 +29,7 @@ def main() -> None:
 
     print("\n== 模拟用户说『谢谢你』 ==")
     before = db.get_agent_state()
-    after = psyche_engine.update_dynamic_state("谢谢你", "不客气")
+    after = await psyche_engine.update_dynamic_state("谢谢你", "不客气")
     print(f"pad_p      : {before['pad_p']} -> {after['pad_p']}")
     print(f"pad_a      : {before['pad_a']} -> {after['pad_a']}")
     print(f"need_social: {before['need_social']} -> {after['need_social']}")
@@ -62,4 +64,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

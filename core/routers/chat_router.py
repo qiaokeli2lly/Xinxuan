@@ -204,7 +204,7 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks):
                             emotion=emotion_from_pad(db.get_agent_state()))
 
     await db.aadd_message(sid, "user", req.message)
-    psyche_engine.update_dynamic_state(req.message, "")
+    await psyche_engine.update_dynamic_state(req.message, "")
 
     # 动作指令与普通聊天彻底分流：动作不再依赖聊天回复里的任何标签。
     action_timeline = None
@@ -383,7 +383,7 @@ async def chat_stream(req: ChatRequest, background_tasks: BackgroundTasks,
                                  headers=_SSE_HEADERS)
 
     await db.aadd_message(sid, "user", req.message)
-    psyche_engine.update_dynamic_state(req.message, "")
+    await psyche_engine.update_dynamic_state(req.message, "")
     try:
         messages = await asyncio.wait_for(
             asyncio.to_thread(build_messages, sid, req.message),

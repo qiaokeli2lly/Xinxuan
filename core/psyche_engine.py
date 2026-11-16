@@ -1,5 +1,6 @@
 """OCC 认知评价 + ALMA 情绪动力学引擎（纯标准库 + SQLite）。"""
 
+import asyncio
 import json
 import math
 from datetime import datetime
@@ -115,13 +116,17 @@ def classify_occ(user_input: str) -> tuple[str, float]:
 
 # ---------------- 情绪 → 决策变量 ----------------
 
-def update_dynamic_state(user_input: str, bot_reply: str = "", memory_pads: list | None = None) -> dict:
-    """更新心理状态，并将策略直接存入数据库与返回体。"""
-    state = db.get_agent_state()
+async def update_dynamic_state(user_input: str, bot_reply: str = "", memory_pads: list | None = None) -> dict:
+    """更新心理状态，并将策略直接存入数据库与返回体。
+
+    P1-3：改为 async，SQLite 读写统一走 asyncio.to_thread 卸载到线程池，
+    避免在 /chat 路由的异步事件循环里同步等待阻塞。
+    """
+    state = await asyncio.to_thread(db.get_agent_state)
     if not state:
-        db.init_db()
-        state = db.get_agent_state()
-    p = db.get_personality()
+        await asyncio.to_thread(db.init_db)
+        state = await asyncio.to_thread(db.get_agent_state)
+    p = await asyncio.to_thread(db.get_personality)
 
     o, c, e, a, n = (float(p.get(k, 0.5)) for k in ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"))
     baseline = compute_mood_baseline(o, c, e, a, n)
@@ -159,14 +164,15 @@ def update_dynamic_state(user_input: str, bot_reply: str = "", memory_pads: list
     needs_dict = {"social_need": need_social, "energy": need_energy}
     policy_data = build_policy_payload(pad_dict, occ_label, needs_dict, p)
 
-    updated = db.update_agent_state(
+    updated = await asyncio.to_thread(
+        db.update_agent_state,
         pad_p=round(current[0], 4),
         pad_a=round(current[1], 4),
         pad_d=round(current[2], 4),
         need_social=round(need_social, 2),
         need_energy=round(need_energy, 2),
         last_update_time=datetime.now().isoformat(),
-        last_policy=json.dumps(policy_data, ensure_ascii=False)
+        last_policy=json.dumps(policy_data, ensure_ascii=False),
     )
     
     if isinstance(updated, dict):

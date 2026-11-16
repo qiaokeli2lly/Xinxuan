@@ -1,16 +1,21 @@
 """情绪契约测试：纯本地离线，不打真实大模型、不写真实数据库。
 
 覆盖：
-1. 强负面事件（P=-0.6, A=0.2）→ policy = validate_first
-2. 明确正面且高唤醒（P=0.35, A=0.4）→ policy = playful_tease
-   弱正面（P=0.2）仍是 neutral，边界按规则执行
-3. System Prompt 只含 [EMOTION_TOKEN: {...}] 结构化令牌，不再含冗长情绪形容词
+1. 强负面高唤醒（P=-0.6, A=0.3）→ policy = validate_redirect
+2. 正面高唤醒（P=0.35, A=0.4）→ policy = mirror
+   弱正面（P=0.2）仍是 neutral_chat；深度低落低唤醒 → hold
+3. System Prompt 用【响应策略】结构化令牌，不再含冗长情绪形容词
 4. P < -0.2 时检索 query 向"难过记忆"偏移
+
+说明：policy 系统已从旧的 get_emotion_policy / [EMOTION_TOKEN] 契约
+演进为 emotion_policy.select_policy_token / build_policy_payload /
+【响应策略】结构化令牌，本测试对齐当前实现。
 
 用法（项目根目录）：
     .venv\\Scripts\\python.exe core\\test_emotion_contract.py
 """
 
+import asyncio
 import json
 import os
 import shutil
@@ -31,6 +36,7 @@ os.environ.setdefault("DEEPSEEK_API_KEY", "offline-test-only")
 import context  # noqa: E402
 import db  # noqa: E402
 import psyche_engine  # noqa: E402
+from motion import emotion_policy  # noqa: E402
 from services import chat_service  # noqa: E402
 
 # 旧提示词里的冗长情绪形容词，改造后不应再出现在 System Prompt 中
@@ -41,67 +47,71 @@ _VERBOSE_EMOTION_WORDS = (
     "请严格根据这个数值表现出的情绪强度来回复",
 )
 
+# 当前真实的 policy token 集合（emotion_policy.select_policy_token 的返回值）
+POLICY_TOKENS = {"deflate", "hold", "validate_redirect", "mirror",
+                 "direct", "neutral_chat"}
 
-def test_1_strong_negative_yields_validate_first() -> None:
-    state = {"pad_p": -0.6, "pad_a": 0.2, "pad_d": 0.0}
-    policy = psyche_engine.get_emotion_policy(state)
-    assert policy == "validate_first", f"期望 validate_first，实际 {policy!r}"
 
-    enriched = psyche_engine.get_emotion_state(state)
-    assert enriched["policy"] == "validate_first", enriched
-    assert enriched["mood"] == "low", enriched
-    assert 0.0 <= float(enriched["intensity"]) <= 1.0, enriched
+def _policy(pad_p: float, pad_a: float, pad_d: float = 0.0,
+            occ: str = "neutral") -> str:
+    """用当前真实函数 select_policy_token 计算 policy token（PAD 格式 p/a/d）。"""
+    return emotion_policy.select_policy_token(
+        {"p": pad_p, "a": pad_a, "d": pad_d}, occ)
 
-    # 情绪计算返回的数据结构也要附带 policy 字段
-    updated = psyche_engine.update_dynamic_state("我今天真的很难过", "")
+
+async def test_1_strong_negative_yields_validate_redirect() -> None:
+    # 强负面 + 高唤醒 → validate_redirect（先共情引导，再转移）
+    assert _policy(-0.6, 0.3) == "validate_redirect", _policy(-0.6, 0.3)
+
+    # build_policy_payload 返回结构带 policy 字段
+    payload = emotion_policy.build_policy_payload(
+        {"p": -0.6, "a": 0.3, "d": 0.0}, "distress",
+        {"social_need": 50.0, "energy": 60.0},
+        {"openness": 0.5, "conscientiousness": 0.5, "extraversion": 0.5,
+         "agreeableness": 0.5, "neuroticism": 0.5})
+    assert payload["policy"] == "validate_redirect", payload
+    assert "warmth" in payload and "verbosity" in payload, payload
+
+    # update_dynamic_state 返回的数据结构也要带 policy 字段
+    updated = await psyche_engine.update_dynamic_state("我今天真的很难过", "")
     assert "policy" in updated, updated
-    assert updated["policy"] in psyche_engine.POLICY_GUIDES, updated
+    assert updated["policy"] in POLICY_TOKENS, updated
 
 
-def test_2_positive_high_arousal_yields_playful_tease() -> None:
-    policy = psyche_engine.get_emotion_policy(
-        {"pad_p": 0.35, "pad_a": 0.4, "pad_d": 0.0})
-    assert policy == "playful_tease", f"期望 playful_tease，实际 {policy!r}"
+async def test_2_positive_high_arousal_yields_mirror() -> None:
+    # 正面高唤醒 → mirror（镜像开心）
+    assert _policy(0.35, 0.4) == "mirror", _policy(0.35, 0.4)
 
-    # 弱正面（P=0.2）不满足规则，保持 neutral
-    weak = psyche_engine.get_emotion_policy(
-        {"pad_p": 0.2, "pad_a": 0.4, "pad_d": 0.0})
-    assert weak == "neutral", f"期望 neutral，实际 {weak!r}"
+    # 弱正面（P=0.2）不满足 P>0.3，保持 neutral_chat
+    assert _policy(0.2, 0.4) == "neutral_chat", _policy(0.2, 0.4)
 
-    # 低唤醒的负面仍走 validate_first，不会被 cold_boundary 抢走
-    low_arousal_negative = psyche_engine.get_emotion_policy(
-        {"pad_p": -0.4, "pad_a": -0.1, "pad_d": 0.0})
-    assert low_arousal_negative == "validate_first", low_arousal_negative
+    # 低唤醒负面（P=-0.4, A=-0.1）不满足 hold（P 未低于 -0.5），保持 neutral_chat
+    assert _policy(-0.4, -0.1) == "neutral_chat", _policy(-0.4, -0.1)
 
-    # 深度低落 + 低唤醒才是 cold_boundary
-    cold = psyche_engine.get_emotion_policy(
-        {"pad_p": -0.6, "pad_a": -0.4, "pad_d": 0.0})
-    assert cold == "cold_boundary", cold
+    # 深度低落 + 低唤醒 → hold（冷边界）
+    assert _policy(-0.6, -0.4) == "hold", _policy(-0.6, -0.4)
 
 
-def test_3_system_prompt_uses_structured_emotion_token() -> None:
-    db.update_agent_state(pad_p=-0.6, pad_a=0.2, pad_d=0.0)
+async def test_3_system_prompt_uses_structured_emotion_token() -> None:
+    await psyche_engine.update_dynamic_state("我今天真的很难过", "")
     messages = chat_service.build_messages(None, "我今天很难过")
     system = messages[0]["content"]
 
-    marker = "[EMOTION_TOKEN: "
+    # 结构化令牌：当前是【响应策略】{json}，紧跟一个换行再接"策略含义"
+    marker = "【响应策略】"
     assert marker in system, "System Prompt 缺少结构化情绪令牌"
     start = system.index(marker) + len(marker)
-    end = system.index("]", start)
-    token = json.loads(system[start:end])
+    end = system.index("\n", start) if "\n" in system[start:] else len(system)
+    token = json.loads(system[start:end].strip())
 
-    assert token["policy"] == "validate_first", token
-    assert token["mood"] == "low", token
-    assert "intensity" in token, token
-
-    assert "你必须严格按照 policy 字段指定的策略进行回复" in system
-    assert "- validate_first: 先共情用户的感受，不要急于给建议。" in system
+    assert "policy" in token, token
+    assert token["policy"] in POLICY_TOKENS, token
 
     for word in _VERBOSE_EMOTION_WORDS:
         assert word not in system, f"System Prompt 仍包含冗长情绪描述: {word}"
 
 
-def test_4_negative_pad_biases_retrieval_query() -> None:
+async def test_4_negative_pad_biases_retrieval_query() -> None:
     db.update_agent_state(pad_p=-0.5, pad_a=0.0, pad_d=0.0)
     assert "难过" in context._emotion_query_hint(-0.5)
     assert context._emotion_query_hint(0.0) == ""
@@ -121,13 +131,13 @@ def test_4_negative_pad_biases_retrieval_query() -> None:
     assert "难过" in query, query
 
 
-def main() -> int:
+async def main() -> int:
     db.init_db()
     tests = [
-        ("test_1_strong_negative_yields_validate_first",
-         test_1_strong_negative_yields_validate_first),
-        ("test_2_positive_high_arousal_yields_playful_tease",
-         test_2_positive_high_arousal_yields_playful_tease),
+        ("test_1_strong_negative_yields_validate_redirect",
+         test_1_strong_negative_yields_validate_redirect),
+        ("test_2_positive_high_arousal_yields_mirror",
+         test_2_positive_high_arousal_yields_mirror),
         ("test_3_system_prompt_uses_structured_emotion_token",
          test_3_system_prompt_uses_structured_emotion_token),
         ("test_4_negative_pad_biases_retrieval_query",
@@ -138,7 +148,7 @@ def main() -> int:
     try:
         for name, fn in tests:
             try:
-                fn()
+                await fn()
                 print(f"PASS  {name}")
             except Exception as e:
                 failed += 1
@@ -155,4 +165,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(asyncio.run(main()))

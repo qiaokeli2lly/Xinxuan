@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import AsyncGenerator
 
@@ -26,6 +27,48 @@ except ImportError:  # 允许在 core 目录下以脚本方式直接运行
 
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
 
+# 429 限流重试上限 + 退避基数（秒）。只在 provider 这一层重试，底层 httpx 不重试。
+_RETRY_LIMIT = 3
+_RETRY_BASE_DELAY = 1.0
+
+
+async def _post_with_retry(
+    client: httpx.AsyncClient,
+    payload: dict,
+) -> httpx.Response:
+    """最外层 provider 重试：429 限流延迟重试，5xx 服务端错误直接熔断。
+
+    - 429（限流）：不触发熔断，按指数退避排队重试（1s/2s/4s），最多 _RETRY_LIMIT 次。
+    - 5xx（服务端错误）：立即熔断抛 502，绝不重试（避免放大账单与延迟）。
+    - 4xx（客户端错误）：直接抛原状态码。
+    底层 httpx transport 已设 retries=0，重试只发生在这里，不叠乘。
+    """
+    for attempt in range(_RETRY_LIMIT + 1):
+        resp = await client.post(
+            DEEPSEEK_URL,
+            headers={"Authorization": f"Bearer {settings.deepseek_api_key}"},
+            json=payload,
+        )
+        if resp.status_code == 200:
+            return resp
+        if resp.status_code == 429:
+            if attempt < _RETRY_LIMIT:
+                wait = _RETRY_BASE_DELAY * (2 ** attempt)
+                print(f"[llm] 429 限流，{wait:.0f}s 后重试 "
+                      f"({attempt + 1}/{_RETRY_LIMIT})")
+                await asyncio.sleep(wait)
+                continue
+            raise HTTPException(502, detail="DeepSeek 429 限流，重试已耗尽")
+        if 500 <= resp.status_code < 600:
+            raise HTTPException(
+                502, detail=f"DeepSeek 服务端错误 {resp.status_code}: {resp.text}"
+            )
+        raise HTTPException(
+            resp.status_code,
+            detail=f"DeepSeek {resp.status_code}: {resp.text}",
+        )
+    raise HTTPException(502, detail="DeepSeek 重试已耗尽")
+
 
 async def chat(
     messages: list[dict],
@@ -41,6 +84,9 @@ async def chat(
 
     response_format：透传给 DeepSeek 的 JSON Mode（如
     {"type": "json_object"}），保证输出是合法 JSON，不再靠正则兜底。
+
+    超时：httpx 的 timeout 即单次请求总时间预算（连接+读+写），
+    底层 transport retries=0，重试只在 _post_with_retry 这一层发生一次。
     """
     payload: dict = {"model": "deepseek-chat", "messages": messages}
     if tools:
@@ -48,19 +94,14 @@ async def chat(
     if response_format:
         payload["response_format"] = response_format
 
+    # transport retries=0：底层 httpx 不自动重试，杜绝重试叠乘放大账单/延迟。
     # trust_env=False：绕过本机 NO_PROXY 里的 "::1"/"[::1]"（httpx 解析会崩）。
-    # DeepSeek 走直连（本机直连 api.deepseek.com 可用），不依赖环境变量代理。
-    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+    transport = httpx.AsyncHTTPTransport(retries=0)
+    async with httpx.AsyncClient(
+        timeout=timeout, transport=transport, trust_env=False
+    ) as client:
         while True:
-            resp = await client.post(
-                DEEPSEEK_URL,
-                headers={"Authorization": f"Bearer {settings.deepseek_api_key}"},
-                json=payload,
-            )
-            if resp.status_code != 200:
-                raise HTTPException(
-                    502, detail=f"DeepSeek {resp.status_code}: {resp.text}"
-                )
+            resp = await _post_with_retry(client, payload)
             data = resp.json()
             # 上下文缓存命中监控（阶段 2）：DeepSeek 自动缓存前缀，
             # 命中后 prefill 大幅下降。日志供观察缓存是否生效。
@@ -109,8 +150,12 @@ async def chat_stream(
     """
     headers = {"Authorization": f"Bearer {settings.deepseek_api_key}"}
     payload = {"model": "deepseek-chat", "messages": messages, "stream": True}
-    # trust_env=False：同 chat，绕过坏 NO_PROXY 环境变量
-    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+    # trust_env=False：同 chat，绕过坏 NO_PROXY 环境变量。
+    # transport retries=0：流式不做重试（流已建立，重试会重复计费），429/5xx 直接抛。
+    transport = httpx.AsyncHTTPTransport(retries=0)
+    async with httpx.AsyncClient(
+        timeout=timeout, transport=transport, trust_env=False
+    ) as client:
         async with client.stream(
             "POST", DEEPSEEK_URL, headers=headers, json=payload
         ) as resp:
