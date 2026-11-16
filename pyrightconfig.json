@@ -1,0 +1,16 @@
+﻿{
+  "exclude": [
+    "**/node_modules",
+    "**/__pycache__",
+    "**/.venv",
+    "core/.venv",
+    "shell",
+    "flutter",
+    "data",
+    "assets"
+  ],
+  "ignore": [
+    "shell",
+    "flutter"
+  ]
+}

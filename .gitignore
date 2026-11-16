@@ -1,0 +1,17 @@
+# Python 虚拟环境 / 字节码
+.venv/
+__pycache__/
+*.pyc
+
+# 本地运行数据库（sqlite / usearch 等）
+data/*.db*
+
+# Dart / Flutter pub 缓存
+pubcache/
+
+# 临时目录与脚本产物
+tmp/
+
+# 本地生成的报告与本地配置
+model_params_report.md
+.env.local

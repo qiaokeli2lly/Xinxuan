@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pydantic-settings
+httpx
+python-dotenv
+sentence-transformers
+simplevecdb
+apscheduler==3.10.4
+tiktoken

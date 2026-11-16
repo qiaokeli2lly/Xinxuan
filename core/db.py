@@ -1,0 +1,1041 @@
+import asyncio
+import json
+import os
+import sqlite3
+import uuid
+
+try:
+    from .config import settings
+except ImportError:
+    from config import settings
+
+DB_PATH = os.path.join(settings.pet_data_dir, "pet.db")
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=20)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    return conn
+
+
+def init_db() -> None:
+    os.makedirs(settings.pet_data_dir, exist_ok=True)
+    conn = get_conn()
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS agent_identity_nodes (
+                node_id  TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                content  TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 5,
+                version  INTEGER NOT NULL DEFAULT 1,
+                active   INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS idx_identity_active_priority
+                ON agent_identity_nodes(active, priority DESC);
+
+            CREATE TABLE IF NOT EXISTS user_profile (
+                fact_id    TEXT PRIMARY KEY,
+                content    TEXT NOT NULL,
+                confidence REAL NOT NULL DEFAULT 0.5,
+                source     TEXT NOT NULL,
+                scope      TEXT NOT NULL DEFAULT 'global',
+                version    INTEGER NOT NULL DEFAULT 1,
+                is_valid   INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS idx_profile_valid_scope
+                ON user_profile(is_valid, scope);
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id     TEXT PRIMARY KEY,
+                title          TEXT NOT NULL DEFAULT '',
+                created_at     TEXT NOT NULL,
+                last_active_at TEXT NOT NULL,
+                status         TEXT NOT NULL DEFAULT 'active',
+                memory_scope   TEXT NOT NULL DEFAULT 'shared'
+            );
+            CREATE INDEX IF NOT EXISTS idx_sessions_status_active
+                ON sessions(status, last_active_at DESC);
+
+            CREATE TABLE IF NOT EXISTS memories (
+                memory_id        TEXT PRIMARY KEY,
+                content          TEXT NOT NULL,
+                embedding        BLOB,
+                create_time      TEXT NOT NULL,
+                last_access_time TEXT NOT NULL,
+                weight           REAL NOT NULL DEFAULT 1.0,
+                tag              TEXT NOT NULL DEFAULT '',
+                session_id       TEXT,
+                source           TEXT NOT NULL DEFAULT 'user_explicit',
+                version          INTEGER NOT NULL DEFAULT 1,
+                is_valid         INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS idx_memories_valid_session
+                ON memories(is_valid, session_id);
+            CREATE INDEX IF NOT EXISTS idx_memories_weight
+                ON memories(weight DESC);
+
+            CREATE TABLE IF NOT EXISTS messages (
+                message_id  TEXT PRIMARY KEY,
+                session_id  TEXT NOT NULL,
+                role        TEXT NOT NULL,
+                content     TEXT NOT NULL,
+                create_time TEXT NOT NULL,
+                refs        TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE INDEX IF NOT EXISTS idx_messages_session_time
+                ON messages(session_id, create_time ASC);
+
+            CREATE TABLE IF NOT EXISTS app_state (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                audit_id        TEXT PRIMARY KEY,
+                action          TEXT NOT NULL,
+                target_type     TEXT NOT NULL,
+                target_id       TEXT NOT NULL,
+                reason          TEXT NOT NULL DEFAULT '',
+                operator        TEXT NOT NULL DEFAULT 'user',
+                before_snapshot TEXT NOT NULL DEFAULT '{}',
+                create_time     TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_target
+                ON audit_log(target_type, target_id);
+            CREATE INDEX IF NOT EXISTS idx_audit_time
+                ON audit_log(create_time DESC);
+
+            CREATE TABLE IF NOT EXISTS avatars (
+                avatar_id       TEXT PRIMARY KEY,
+                emotion_tag     TEXT NOT NULL,
+                image_path      TEXT NOT NULL,
+                source_image_id TEXT NOT NULL DEFAULT '',
+                version         INTEGER NOT NULL DEFAULT 1,
+                is_active       INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_avatars_emotion
+                ON avatars(emotion_tag, is_active);
+
+            CREATE TABLE IF NOT EXISTS todos (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                content     TEXT NOT NULL,
+                status      TEXT DEFAULT 'pending',
+                create_time TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_personality (
+                id                INTEGER PRIMARY KEY CHECK (id = 1),
+                openness          REAL DEFAULT 0.5,
+                conscientiousness REAL DEFAULT 0.5,
+                extraversion      REAL DEFAULT 0.5,
+                agreeableness     REAL DEFAULT 0.5,
+                neuroticism       REAL DEFAULT 0.5
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_state (
+                id                  INTEGER PRIMARY KEY CHECK (id = 1),
+                pad_p               REAL DEFAULT 0.0,
+                pad_a               REAL DEFAULT 0.0,
+                pad_d               REAL DEFAULT 0.0,
+                need_social         REAL DEFAULT 0.0,
+                need_energy         REAL DEFAULT 100.0,
+                last_update_time    TEXT NOT NULL,
+                last_proactive_time TEXT NOT NULL,
+                last_policy         TEXT DEFAULT '{}'
+            );
+            """
+        )
+
+        # 兼容旧数据库，增加缺失字段
+        def add_column_if_missing(table, column, col_type):
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+            except sqlite3.OperationalError:
+                pass
+
+        add_column_if_missing("memories", "pad_p", "REAL DEFAULT 0.0")
+        add_column_if_missing("memories", "pad_a", "REAL DEFAULT 0.0")
+        add_column_if_missing("memory_ledger", "file_name", "TEXT NOT NULL DEFAULT ''")
+        add_column_if_missing("saves", "live2d_model_path", "TEXT")
+        add_column_if_missing("messages", "is_archived", "INTEGER NOT NULL DEFAULT 0")
+        add_column_if_missing("agent_state", "last_policy", "TEXT DEFAULT '{}'")
+
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS memory_ledger (
+                ledger_id     TEXT PRIMARY KEY,
+                import_type   TEXT NOT NULL,
+                origin_tag    TEXT NOT NULL,
+                changes_json  TEXT NOT NULL,
+                file_name     TEXT NOT NULL DEFAULT '',
+                save_id       TEXT,
+                create_time   TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ledger_import_type
+                ON memory_ledger(import_type, create_time DESC);
+
+            CREATE TABLE IF NOT EXISTS agent_relationship (
+                id           INTEGER PRIMARY KEY CHECK (id = 1),
+                affinity     REAL NOT NULL DEFAULT 0.5,
+                interactions INTEGER NOT NULL DEFAULT 0,
+                last_update  TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS saves (
+                save_id             TEXT PRIMARY KEY,
+                save_name           TEXT NOT NULL,
+                live2d_model_path   TEXT,
+                personality_json    TEXT,
+                pad_json            TEXT,
+                is_active           INTEGER NOT NULL DEFAULT 0,
+                create_time         TEXT NOT NULL,
+                last_update         TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_motions (
+                motion_id    TEXT PRIMARY KEY,
+                name         TEXT NOT NULL,
+                config_json  TEXT NOT NULL,
+                create_time  TEXT NOT NULL
+            );
+            """
+        )
+
+        now = _now()
+        conn.execute("INSERT OR IGNORE INTO agent_personality (id) VALUES (1)")
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_state"
+            " (id, last_update_time, last_proactive_time) VALUES (1, ?, ?)",
+            (now, now),
+        )
+        conn.execute("INSERT OR IGNORE INTO app_state (key, value) VALUES ('agent_brain_state', 'idle')")
+        conn.execute("INSERT OR IGNORE INTO app_state (key, value) VALUES ('agent_brain_hint', '')")
+        conn.execute("INSERT OR IGNORE INTO app_state (key, value) VALUES ('is_importing', 'false')")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ---------- 全局键值状态 ----------
+
+def get_app_state(key: str, default: str | None = None) -> str | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+    finally:
+        conn.close()
+    return row["value"] if row else default
+
+
+def set_app_state(key: str, value: str) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO app_state (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+    finally:
+        conn.close()
+
+
+# ---------- 身份节点 CRUD ----------
+
+def add_identity_node(category: str, content: str, priority: int = 5, node_id: str | None = None) -> str:
+    node_id = node_id or f"idn_{uuid.uuid4().hex[:12]}"
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT INTO agent_identity_nodes (node_id, category, content, priority)"
+            " VALUES (?, ?, ?, ?)",
+            (node_id, category, content, priority),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return node_id
+
+
+def get_identity_top(n: int = 3) -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM agent_identity_nodes WHERE active = 1"
+            " ORDER BY priority DESC LIMIT ?",
+            (n,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def update_identity_node(node_id: str, content: str | None = None, priority: int | None = None, active: int | None = None) -> None:
+    sets, params = ["version = version + 1"], []
+    if content is not None:
+        sets.append("content = ?")
+        params.append(content)
+    if priority is not None:
+        sets.append("priority = ?")
+        params.append(priority)
+    if active is not None:
+        sets.append("active = ?")
+        params.append(active)
+    params.append(node_id)
+    conn = get_conn()
+    try:
+        conn.execute(f"UPDATE agent_identity_nodes SET {', '.join(sets)} WHERE node_id = ?", params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def deactivate_identity_node(node_id: str) -> None:
+    update_identity_node(node_id, active=0)
+
+
+# ---------- 用户画像 CRUD ----------
+
+def add_profile_fact(content: str, source: str, scope: str = "global", confidence: float = 0.5) -> str:
+    fact_id = f"fact_{uuid.uuid4().hex[:12]}"
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT INTO user_profile (fact_id, content, confidence, source, scope)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (fact_id, content, confidence, source, scope),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return fact_id
+
+
+def get_profile_relevant(scope: str = "global", limit: int = 5) -> list[dict]:
+    if scope == "global":
+        where, params = "is_valid = 1 AND scope = 'global'", ()
+    else:
+        where = "is_valid = 1 AND (scope = 'global' OR scope = ?)"
+        params = (scope,)
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM user_profile WHERE {where} ORDER BY confidence DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def invalidate_profile_fact(fact_id: str) -> None:
+    conn = get_conn()
+    try:
+        conn.execute("UPDATE user_profile SET is_valid = 0, version = version + 1 WHERE fact_id = ?", (fact_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def update_profile_fact(fact_id: str, content: str | None = None, confidence: float | None = None) -> None:
+    sets, params = ["version = version + 1"], []
+    if content is not None:
+        sets.append("content = ?")
+        params.append(content)
+    if confidence is not None:
+        sets.append("confidence = ?")
+        params.append(confidence)
+    params.append(fact_id)
+    conn = get_conn()
+    try:
+        conn.execute(f"UPDATE user_profile SET {', '.join(sets)} WHERE fact_id = ?", params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ---------- 阶段四：会话 / 记忆 / 消息 ----------
+
+def _now() -> str:
+    from datetime import datetime
+    return datetime.now().isoformat()
+
+
+# ----- 会话 -----
+
+def create_session(title: str = "") -> str:
+    session_id = f"sess_{uuid.uuid4().hex[:12]}"
+    now = _now()
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO sessions (session_id, title, created_at, last_active_at) VALUES (?, ?, ?, ?)",
+                (session_id, title, now, now),
+            )
+    finally:
+        conn.close()
+    return session_id
+
+
+def get_session(session_id: str) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
+def touch_session(session_id: str) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE sessions SET last_active_at = ? WHERE session_id = ?", (_now(), session_id))
+    finally:
+        conn.close()
+
+
+def archive_session(session_id: str) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE sessions SET status = 'archived' WHERE session_id = ?", (session_id,))
+    finally:
+        conn.close()
+
+
+def list_sessions(status: str = "active", limit: int = 20) -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM sessions WHERE status = ? ORDER BY last_active_at DESC LIMIT ?",
+            (status, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+# ----- 记忆 -----
+
+def add_memory(content: str, session_id: str | None = None, tag: str = "", source: str = "user_explicit", weight: float = 1.0, pad_p: float = 0.0, pad_a: float = 0.0) -> str:
+    memory_id = f"mem_{uuid.uuid4().hex[:12]}"
+    now = _now()
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO memories (memory_id, content, create_time, last_access_time, weight, tag, session_id, source, pad_p, pad_a)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (memory_id, content, now, now, weight, tag, session_id, source, pad_p, pad_a),
+            )
+    finally:
+        conn.close()
+    return memory_id
+
+
+def get_memory(memory_id: str) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM memories WHERE memory_id = ?", (memory_id,)).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
+def list_memories(session_id: str | None = None, include_invalid: bool = False, limit: int = 100) -> list[dict]:
+    where, params = [], []
+    if session_id is not None:
+        where.append("session_id = ?")
+        params.append(session_id)
+    if not include_invalid:
+        where.append("is_valid = 1")
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM memories {clause} ORDER BY create_time DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def touch_memory(memory_id: str) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE memories SET last_access_time = ? WHERE memory_id = ?", (_now(), memory_id))
+    finally:
+        conn.close()
+
+
+def invalidate_memory(memory_id: str) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE memories SET is_valid = 0, version = version + 1 WHERE memory_id = ?", (memory_id,))
+    finally:
+        conn.close()
+
+
+def set_memory_embedding(memory_id: str, embedding_bytes: bytes) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE memories SET embedding = ?, version = version + 1 WHERE memory_id = ?",
+                (embedding_bytes, memory_id),
+            )
+    finally:
+        conn.close()
+
+
+# ----- 消息 -----
+
+_MESSAGE_ROLES = {"user", "assistant", "system_summary"}
+
+def add_message(session_id: str, role: str, content: str, refs: list | None = None) -> str:
+    if role not in _MESSAGE_ROLES:
+        raise ValueError(f"非法 role: {role}，只允许 {sorted(_MESSAGE_ROLES)}")
+    message_id = f"msg_{uuid.uuid4().hex[:12]}"
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO messages (message_id, session_id, role, content, create_time, refs) VALUES (?, ?, ?, ?, ?, ?)",
+                (message_id, session_id, role, content, _now(), json.dumps(refs, ensure_ascii=False) if refs is not None else "[]"),
+            )
+    finally:
+        conn.close()
+    return message_id
+
+
+def list_messages(session_id: str, limit: int = 200, order: str = "asc", include_archived: bool = True) -> list[dict]:
+    direction = "ASC" if order == "asc" else "DESC"
+    archived_clause = "" if include_archived else " AND is_archived = 0"
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM messages WHERE session_id = ?{archived_clause} ORDER BY create_time {direction} LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def count_messages(session_id: str, include_archived: bool = True) -> int:
+    archived_clause = "" if include_archived else " AND is_archived = 0"
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS c FROM messages WHERE session_id = ?{archived_clause}",
+            (session_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return int(row["c"]) if row else 0
+
+
+def archive_messages(message_ids: list[str]) -> int:
+    if not message_ids:
+        return 0
+    placeholders = ",".join("?" for _ in message_ids)
+    conn = get_conn()
+    try:
+        with conn:
+            cur = conn.execute(f"UPDATE messages SET is_archived = 1 WHERE message_id IN ({placeholders})", tuple(message_ids))
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
+def list_memory_ledger(limit: int = 100) -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT * FROM memory_ledger ORDER BY create_time DESC LIMIT ?", (limit,)).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def list_messages_by_range(session_id: str, start_time: str, end_time: str) -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM messages WHERE session_id = ? AND create_time >= ? AND create_time <= ? ORDER BY create_time ASC",
+            (session_id, start_time, end_time),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_message_by_id(message_id: str) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM messages WHERE message_id = ?", (message_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    d = dict(row)
+    d["refs"] = json.loads(d.get("refs") or "[]")
+    return d
+
+
+def list_summary_messages(session_id: str | None = None, limit: int = 20) -> list[dict]:
+    conn = get_conn()
+    try:
+        if session_id is None:
+            rows = conn.execute("SELECT * FROM messages WHERE role = 'system_summary' ORDER BY create_time DESC LIMIT ?", (limit,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM messages WHERE role = 'system_summary' AND session_id = ? ORDER BY create_time DESC LIMIT ?", (session_id, limit)).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def update_message_content(message_id: str, new_content: str) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE messages SET content = ? WHERE message_id = ?", (new_content, message_id))
+    finally:
+        conn.close()
+
+
+# ---------- 审计 ----------
+
+def _jsonable(obj):
+    if isinstance(obj, bytes): return f"<bytes {len(obj)}>"
+    if isinstance(obj, dict): return {k: _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, list): return [_jsonable(v) for v in obj]
+    return obj
+
+
+def log_audit(action: str, target_type: str, target_id: str, reason: str = "", before_snapshot: dict | None = None) -> str:
+    audit_id = f"aud_{uuid.uuid4().hex[:12]}"
+    snap = json.dumps(_jsonable(before_snapshot or {}), ensure_ascii=False)
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO audit_log (audit_id, action, target_type, target_id, reason, before_snapshot, create_time) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (audit_id, action, target_type, target_id, reason, snap, _now()),
+            )
+    finally:
+        conn.close()
+    return audit_id
+
+
+def list_audit(target_type: str | None = None, limit: int = 50) -> list[dict]:
+    conn = get_conn()
+    try:
+        if target_type is None:
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY create_time DESC LIMIT ?", (limit,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM audit_log WHERE target_type = ? ORDER BY create_time DESC LIMIT ?", (target_type, limit)).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["before_snapshot"] = json.loads(d.get("before_snapshot") or "{}")
+        out.append(d)
+    return out
+
+
+# ---------- 删除 ----------
+
+def delete_memory(memory_id: str, confirm: bool = False, reason: str = "") -> dict:
+    if confirm is not True: raise ValueError("删除需显式授权 confirm=True")
+    snap = get_memory(memory_id)
+    if snap is None: raise ValueError("memory 不存在")
+    audit_id = log_audit("delete_memory", "memory", memory_id, reason, before_snapshot=snap)
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("DELETE FROM memories WHERE memory_id = ?", (memory_id,))
+    finally:
+        conn.close()
+    try:
+        from .vector_store import remove_from_index
+    except ImportError:
+        from vector_store import remove_from_index
+    remove_from_index(memory_id)
+    return {"deleted": True, "audit_id": audit_id}
+
+
+def delete_profile_fact(fact_id: str, confirm: bool = False, reason: str = "") -> dict:
+    if confirm is not True: raise ValueError("删除需显式授权 confirm=True")
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM user_profile WHERE fact_id = ?", (fact_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None: raise ValueError("profile_fact 不存在")
+    audit_id = log_audit("delete_profile_fact", "profile_fact", fact_id, reason, before_snapshot=dict(row))
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("DELETE FROM user_profile WHERE fact_id = ?", (fact_id,))
+    finally:
+        conn.close()
+    return {"deleted": True, "audit_id": audit_id}
+
+
+# ---------- 形象素材 ----------
+
+def add_avatar(emotion_tag: str, image_path: str, source_image_id: str = "") -> str:
+    avatar_id = f"avt_{uuid.uuid4().hex[:12]}"
+    conn = get_conn()
+    try:
+        with conn:
+            row = conn.execute("SELECT MAX(version) AS v FROM avatars WHERE emotion_tag = ?", (emotion_tag,)).fetchone()
+            version = (row["v"] or 0) + 1
+            conn.execute(
+                "INSERT INTO avatars (avatar_id, emotion_tag, image_path, source_image_id, version, is_active) VALUES (?, ?, ?, ?, ?, 1)",
+                (avatar_id, emotion_tag, image_path, source_image_id, version),
+            )
+    finally:
+        conn.close()
+    return avatar_id
+
+
+def get_avatar_by_emotion(emotion_tag: str) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT * FROM avatars WHERE emotion_tag = ? AND is_active = 1 ORDER BY version DESC LIMIT 1",
+            (emotion_tag,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row is not None else None
+
+
+def list_avatars() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT * FROM avatars ORDER BY emotion_tag, version").fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def deactivate_avatar(avatar_id: str) -> None:
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute("UPDATE avatars SET is_active = 0 WHERE avatar_id = ?", (avatar_id,))
+    finally:
+        conn.close()
+
+
+# ---------- 待办 ----------
+
+def add_todo(content: str) -> int:
+    conn = get_conn()
+    try:
+        with conn:
+            cur = conn.execute("INSERT INTO todos (content, create_time) VALUES (?, ?)", (content, _now()))
+            return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def list_todos() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT * FROM todos WHERE status = 'pending' ORDER BY id ASC").fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+# ---------- 人格基线与动态状态 ----------
+
+_PERSONALITY_FIELDS = ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")
+_STATE_FIELDS = ("pad_p", "pad_a", "pad_d", "need_social", "need_energy", "last_update_time", "last_proactive_time", "last_policy")
+
+def get_personality() -> dict:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM agent_personality WHERE id = 1").fetchone()
+    finally:
+        conn.close()
+    if row: return dict(row)
+    return {"id": 1, **{name: 0.5 for name in _PERSONALITY_FIELDS}}
+
+
+def update_personality(**values) -> dict:
+    fields = {k: max(0.0, min(1.0, float(v))) for k, v in values.items() if k in _PERSONALITY_FIELDS}
+    if fields:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        conn = get_conn()
+        try:
+            with conn:
+                conn.execute(f"UPDATE agent_personality SET {sets} WHERE id = 1", (*fields.values(),))
+        finally:
+            conn.close()
+    return get_personality()
+
+
+def get_agent_state() -> dict:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM agent_state WHERE id = 1").fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else {}
+
+
+def update_agent_state(**values) -> dict:
+    fields = {k: v for k, v in values.items() if k in _STATE_FIELDS}
+    if fields:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        conn = get_conn()
+        try:
+            with conn:
+                conn.execute(f"UPDATE agent_state SET {sets} WHERE id = 1", (*fields.values(),))
+        finally:
+            conn.close()
+    return get_agent_state()
+
+
+# ---------- 面板专用查询 ----------
+
+def get_affinity() -> float:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT affinity FROM agent_relationship WHERE id = 1").fetchone()
+    finally:
+        conn.close()
+    return float(row["affinity"]) if row else 0.5
+
+
+def get_relationship() -> dict:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM agent_relationship WHERE id = 1").fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else {"affinity": 0.5, "interactions": 0, "last_update": ""}
+
+
+def search_user_memories(limit: int = 5) -> list[dict]:
+    try:
+        from . import qdrant_manager
+        qdrant_manager.ensure_collection()
+        rows = qdrant_manager.search_memory(query_text="user history anchor preferences", current_pad=(0.0, 0.0, 0.0), k=limit, memory_origin="user")
+        if rows:
+            return [{"source": "qdrant", "text": r.get("text", "")[:120], "importance": r.get("importance", 1.0), "pad": r.get("pad")} for r in rows]
+    except Exception: pass
+
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT content, confidence, source, scope FROM user_profile WHERE is_valid = 1 AND scope IN ('anchor','global') ORDER BY confidence DESC LIMIT ?", (limit,)).fetchall()
+    finally:
+        conn.close()
+    return [{"source": "sqlite", "text": r["content"][:120], "importance": float(r["confidence"] or 0.5), "scope": r["scope"], "source_import": r["source"]} for r in rows]
+
+
+# ---------- 存档系统 ----------
+
+def list_saves() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT save_id, save_name, live2d_model_path, personality_json, pad_json, is_active, create_time, last_update FROM saves ORDER BY is_active DESC, create_time DESC").fetchall()
+    finally:
+        conn.close()
+    result = []
+    for r in rows:
+        row = dict(r)
+        row["is_active"] = bool(row["is_active"])
+        row["personality"] = json.loads(row.pop("personality_json") or "null")
+        row["pad"] = json.loads(row.pop("pad_json") or "null")
+        result.append(row)
+    return result
+
+
+def get_active_save() -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM saves WHERE is_active = 1 LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    if not row: return None
+    result = dict(row)
+    result["personality"] = json.loads(result.pop("personality_json") or "null")
+    result["pad"] = json.loads(result.pop("pad_json") or "null")
+    result["is_active"] = True
+    return result
+
+
+def create_save(save_name: str, live2d_model_path: str | None = None) -> dict:
+    persona = get_personality() or {}
+    state = get_agent_state() or {}
+    save_id = f"save_{uuid.uuid4().hex[:10]}"
+    now = _now()
+    conn = get_conn()
+    try:
+        conn.execute("UPDATE saves SET is_active = 0 WHERE is_active = 1")
+        conn.execute(
+            "INSERT INTO saves (save_id, save_name, live2d_model_path, personality_json, pad_json, is_active, create_time, last_update) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (save_id, save_name, live2d_model_path, json.dumps(persona, ensure_ascii=False), json.dumps({k: state.get(k, 0.0) for k in ("pad_p", "pad_a", "pad_d")}, ensure_ascii=False), now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    set_app_state("active_save_id", save_id)
+    return {"save_id": save_id, "save_name": save_name, "live2d_model_path": live2d_model_path, "is_active": True}
+
+
+def switch_save(save_id: str, live2d_model_path: str | None = None) -> dict:
+    conn = get_conn()
+    try:
+        target = conn.execute("SELECT * FROM saves WHERE save_id = ?", (save_id,)).fetchone()
+        if not target: raise ValueError(f"存档不存在: {save_id}")
+        conn.execute("UPDATE saves SET is_active = 0 WHERE is_active = 1")
+        conn.execute("UPDATE saves SET is_active = 1, last_update = ? WHERE save_id = ?", (_now(), save_id))
+        if live2d_model_path:
+            conn.execute("UPDATE saves SET live2d_model_path = ? WHERE save_id = ?", (live2d_model_path, save_id))
+        persona = json.loads(target["personality_json"] or "null")
+        if persona:
+            ocean_fields = {k: max(0.0, min(1.0, float(v))) for k, v in persona.items() if k in _PERSONALITY_FIELDS}
+            if ocean_fields:
+                sets = ", ".join(f"{k} = ?" for k in ocean_fields)
+                conn.execute(f"UPDATE agent_personality SET {sets} WHERE id = 1", (*ocean_fields.values(),))
+        pad = json.loads(target["pad_json"] or "null")
+        if pad:
+            sets = ", ".join(f"{k} = ?" for k in pad.keys())
+            if sets:
+                conn.execute(f"UPDATE agent_state SET {sets}, last_update_time = ? WHERE id = 1", (*pad.values(), _now()))
+        conn.commit()
+    finally:
+        conn.close()
+    set_app_state("active_save_id", save_id)
+    active = get_active_save()
+    return active or {"save_id": save_id, "save_name": target["save_name"], "live2d_model_path": live2d_model_path, "is_active": True}
+
+
+def update_save_model(save_id: str, live2d_model_path: str) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.execute("UPDATE saves SET live2d_model_path = ?, last_update = ? WHERE save_id = ?", (live2d_model_path, _now(), save_id))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def update_save_personality(save_id: str, **ocean_values) -> dict:
+    persona = get_personality() or {}
+    for k in ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"):
+        if k in ocean_values:
+            persona[k] = float(ocean_values[k])
+    now = _now()
+    conn = get_conn()
+    try:
+        conn.execute("UPDATE saves SET personality_json = ?, last_update = ? WHERE save_id = ?", (json.dumps(persona, ensure_ascii=False), now, save_id))
+        conn.commit()
+    finally:
+        conn.close()
+    active = get_active_save()
+    if active and active["save_id"] == save_id:
+        update_personality(**persona)
+    return persona
+
+
+def delete_save(save_id: str) -> bool:
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM memory_ledger WHERE save_id = ?", (save_id,))
+        cur = conn.execute("DELETE FROM saves WHERE save_id = ?", (save_id,))
+        conn.commit()
+        affected = cur.rowcount
+    finally:
+        conn.close()
+    if affected and get_active_save() is None:
+        rest = list_saves()
+        if rest: switch_save(rest[0]["save_id"])
+    return bool(affected)
+
+
+def personality_is_blank() -> bool:
+    persona = get_personality() or {}
+    for k in ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"):
+        v = float(persona.get(k, 0.5))
+        if abs(v - 0.5) > 0.01: return False
+    return True
+
+
+# ---------- 自学习动作 ----------
+
+def save_custom_motion(motion_id: str, name: str, config: dict) -> bool:
+    if not motion_id or not isinstance(config, dict): return False
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT INTO custom_motions (motion_id, name, config_json, create_time) VALUES (?, ?, ?, ?) ON CONFLICT(motion_id) DO UPDATE SET name = excluded.name, config_json = excluded.config_json",
+            (motion_id, name or motion_id, json.dumps(config, ensure_ascii=False), _now()),
+        )
+        conn.commit()
+        return True
+    except sqlite3.Error as e:
+        print(f"[db] 保存自定义动作失败: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def list_custom_motions() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT motion_id, name, config_json FROM custom_motions ORDER BY create_time ASC").fetchall()
+    except sqlite3.Error: return []
+    finally: conn.close()
+    result = []
+    for row in rows:
+        try: cfg = json.loads(row["config_json"])
+        except (TypeError, json.JSONDecodeError): continue
+        if isinstance(cfg, dict):
+            result.append({"motion_id": row["motion_id"], "name": row["name"], "config": cfg})
+    return result
+
+
+def delete_custom_motion(motion_id: str) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.execute("DELETE FROM custom_motions WHERE motion_id = ?", (motion_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally: conn.close()
+
+
+# ---------- 异步封装 ----------
+
+async def acreate_session(title: str = "") -> str:
+    return await asyncio.to_thread(create_session, title)
+
+async def aget_session(session_id: str) -> dict | None:
+    return await asyncio.to_thread(get_session, session_id)
+
+async def atouch_session(session_id: str) -> None:
+    return await asyncio.to_thread(touch_session, session_id)
+
+async def aadd_message(session_id: str, role: str, content: str, refs: list | None = None) -> str:
+    return await asyncio.to_thread(add_message, session_id, role, content, refs)
+
+async def aget_agent_state() -> dict:
+    return await asyncio.to_thread(get_agent_state)
