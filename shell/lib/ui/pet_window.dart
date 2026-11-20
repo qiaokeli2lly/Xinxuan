@@ -61,6 +61,9 @@ class _PetWindowState extends State<PetWindow> {
   /// 防止滚轮连续触发时并发 setSize
   bool _resizingWindow = false;
 
+  /// 展开聊天前人物所在位置，收起时据此还原
+  Offset? _avatarOrigin;
+
   AppState? _appState;
   int _lastProactiveTick = 0;
   String _lastEmotion = '';
@@ -560,10 +563,12 @@ class _PetWindowState extends State<PetWindow> {
 
   /// 展开聊天：窗口拉宽到 720，人物在半屏左侧时向右扩，否则整体左移再扩
   Future<void> _openChat() async {
-    // 屏幕宽度（逻辑像素）。注意：view.display.size.width 本身就是逻辑像素，
-    // 不要再除以 devicePixelRatio，否则屏幕宽度被算小，导致「人物在左、聊天框却放左」。
+    // 屏幕宽度（逻辑像素）：Display.size 是物理像素，需除以缩放比才能与
+    // windowManager 的逻辑坐标比较，否则缩放屏上左右侧判断会出错。
     final view = View.of(context);
-    final screenWidth = view.display.size.width;
+    final double dpr = view.devicePixelRatio;
+    final double screenWidth = view.display.size.width / dpr;
+    final double screenHeight = view.display.size.height / dpr;
     // getPosition 单独 try-catch：失败时默认判定为「在左半边」，聊天框放右边，
     // 绝不因取不到窗口位置而打不开聊天框。
     Offset pos;
@@ -576,29 +581,41 @@ class _PetWindowState extends State<PetWindow> {
     try {
       final bool chatOnRight = pos.dx < screenWidth / 2;
       final double x = chatOnRight ? pos.dx : pos.dx - _baseWidth;
+      // 夹紧到屏幕内，保证拉宽后聊天框完整可见
+      final double maxX = (screenWidth - _drawerWidth).clamp(0.0, double.infinity);
+      final double maxY = (screenHeight - _baseHeight).clamp(0.0, double.infinity);
+      final double clampedX = x.clamp(0.0, maxX);
+      final double clampedY = pos.dy.clamp(0.0, maxY);
       if (!mounted) return;
       setState(() {
         _chatOnRight = chatOnRight;
+        _avatarOrigin = Offset(pos.dx, pos.dy);
         showChat = true;
       });
       await windowManager.setBounds(
-        Rect.fromLTWH(x, pos.dy, _drawerWidth, _baseHeight),
+        Rect.fromLTWH(clampedX, clampedY, _drawerWidth, _baseHeight),
       );
     } catch (e) {
       debugPrint('展开聊天失败: $e');
     }
   }
 
-  /// 收起聊天：恢复 360x520，若之前整体左移过则把 X 移回原位
+  /// 收起聊天：恢复 360x520，回到展开前人物所在位置
   Future<void> _closeChat() async {
-    final bool chatOnRight = _chatOnRight;
+    final Offset? origin = _avatarOrigin;
     setState(() => showChat = false);
     try {
-      final pos = await windowManager.getPosition();
-      final double x = chatOnRight ? pos.dx : pos.dx + _baseWidth;
-      await windowManager.setBounds(
-        Rect.fromLTWH(x, pos.dy, _baseWidth, _baseHeight),
-      );
+      if (origin != null) {
+        await windowManager.setBounds(
+          Rect.fromLTWH(origin.dx, origin.dy, _baseWidth, _baseHeight),
+        );
+      } else {
+        final pos = await windowManager.getPosition();
+        final double x = _chatOnRight ? pos.dx : pos.dx + _baseWidth;
+        await windowManager.setBounds(
+          Rect.fromLTWH(x, pos.dy, _baseWidth, _baseHeight),
+        );
+      }
     } catch (e) {
       debugPrint('收起聊天失败: $e');
     }
