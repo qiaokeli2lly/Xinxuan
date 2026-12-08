@@ -6,6 +6,25 @@ __pycache__/
 # 本地运行数据库（sqlite / usearch 等）
 data/*.db*
 
+# 运行期数据与模型缓存（体积大，不入库；由部署环境自行准备）
+data/avatars/
+data/models/
+data/stickers/
+data/uploads/
+data/memory_profile.json
+data/my_avatar.jpg
+
+# Live2D 模型资源（约 169MB，仓库不跟踪）
+shell/assets/live2d/
+
+# Flutter 构建缓存
+shell/.tmp/
+shell/build/
+shell/.dart_tool/
+
+# 临时/提交包
+*.zip
+
 # Dart / Flutter pub 缓存
 pubcache/
 
