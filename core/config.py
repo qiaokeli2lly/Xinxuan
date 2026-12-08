@@ -18,9 +18,9 @@ class Settings(BaseSettings):
     qdrant_url: str = Field(
         default="http://127.0.0.1:6333",
         description="Qdrant 服务地址")
-    qdrant_api_key: str = Field(
-        default="lylyyuayuan11211long22liao11",
-        description="Qdrant API Key（docker 容器 QDRANT__SERVICE__API_KEY 配置的）")
+    qdrant_api_key: str | None = Field(
+        default=None,
+        description="Qdrant API Key（由环境变量 QDRANT_API_KEY 提供，未启用 Qdrant 时留空）")
 
     # ====== 本地 Ollama（后台记忆提取专用）======
     ollama_base_url: str = Field(
