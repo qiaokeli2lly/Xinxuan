@@ -1,0 +1,1128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>心轩的房间 · 她在这里</title>
+<style>
+/* ============================================================
+   SECTION: tokens
+   ============================================================ */
+:root{
+  --wall-hi:#f3e7d8;
+  --wall-lo:#e0ccb6;
+  --wall-deep:#cbb49c;
+  --floor:#b99a7c;
+  --ink:#4a3b31;
+  --ink-soft:#7a6555;
+  --ink-faint:#a08b78;
+  --warm:#ffbe86;
+  --warm-deep:#f09a52;
+  --accent:#d9704a;
+  --night-hi:#2b3a5e;
+  --night-lo:#161d33;
+  --leaf:#6f9a63;
+  --paper:#fdf6ec;
+  --shadow:rgba(90,62,40,.22);
+  --radius:16px;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{
+  font-family:var(--font);
+  color:var(--ink);
+  background:#241c17;
+  overflow:hidden;
+}
+
+/* ============================================================
+   SECTION: room
+   ============================================================ */
+.room{
+  position:relative;
+  width:100vw;
+  height:100dvh;
+  min-height:520px;
+  overflow:hidden;
+  background:
+    radial-gradient(120% 80% at 50% 10%, var(--wall-hi) 0%, var(--wall-lo) 52%, var(--wall-deep) 100%);
+}
+/* 墙面细纹 */
+.room::before{
+  content:"";
+  position:absolute;inset:0;
+  background-image:repeating-linear-gradient(90deg, rgba(255,255,255,.05) 0 2px, transparent 2px 7px);
+  opacity:.6;
+  pointer-events:none;
+}
+/* 地板与墙的交界线 + 暖光 */
+.room::after{
+  content:"";
+  position:absolute;left:0;right:0;bottom:0;height:26%;
+  background:linear-gradient(180deg, rgba(185,154,124,0) 0%, rgba(169,136,106,.55) 40%, rgba(150,116,88,.9) 100%);
+  pointer-events:none;
+}
+.ambient-light{
+  position:absolute;
+  left:50%;top:0;
+  width:min(70vw,760px);
+  height:70%;
+  transform:translateX(-50%);
+  background:radial-gradient(circle at 50% 0%, rgba(255,190,134,.55) 0%, rgba(255,190,134,.16) 42%, transparent 70%);
+  pointer-events:none;
+  mix-blend-mode:screen;
+}
+
+/* ============================================================
+   SECTION: window / 天气
+   ============================================================ */
+.window{
+  position:absolute;
+  left:6%;
+  top:9%;
+  width:clamp(150px,26vw,300px);
+  aspect-ratio:3/4;
+  border-radius:6px;
+  border:7px solid #a8836a;
+  border-bottom-width:9px;
+  background:linear-gradient(180deg,var(--night-hi) 0%,var(--night-lo) 100%);
+  box-shadow:0 12px 28px var(--shadow), inset 0 0 40px rgba(0,0,0,.35);
+  cursor:pointer;
+  overflow:hidden;
+  transition:transform .35s ease, box-shadow .35s ease;
+}
+.window:hover{transform:translateY(-3px);box-shadow:0 16px 34px var(--shadow), inset 0 0 40px rgba(0,0,0,.35)}
+.window:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+.window-bar{position:absolute;background:#a8836a;pointer-events:none}
+.window-bar.v{left:50%;top:0;bottom:0;width:6px;transform:translateX(-50%)}
+.window-bar.h{top:46%;left:0;right:0;height:6px}
+.moon{
+  position:absolute;right:16%;top:12%;
+  width:clamp(20px,4vw,34px);aspect-ratio:1;
+  border-radius:50%;
+  background:radial-gradient(circle at 35% 35%, #fff8e2, #ffe4a8);
+  box-shadow:0 0 26px 8px rgba(255,228,168,.45);
+}
+.star{position:absolute;width:2px;height:2px;border-radius:50%;background:#fff;opacity:.75}
+.city{
+  position:absolute;left:0;right:0;bottom:0;height:38%;
+  background:
+    linear-gradient(180deg, transparent 0%, #0e1526 22%, #0b1120 100%);
+  clip-path:polygon(0 46%,7% 46%,7% 30%,14% 30%,14% 52%,23% 52%,23% 22%,31% 22%,31% 48%,40% 48%,40% 34%,48% 34%,48% 56%,57% 56%,57% 26%,66% 26%,66% 44%,75% 44%,75% 18%,84% 18%,84% 50%,93% 50%,93% 36%,100% 36%,100% 100%,0 100%);
+  opacity:.92;
+}
+.city-lights{
+  position:absolute;left:0;right:0;bottom:0;height:38%;
+  background-image:
+    radial-gradient(circle, rgba(255,214,140,.9) 1px, transparent 1.4px),
+    radial-gradient(circle, rgba(255,214,140,.55) 1px, transparent 1.4px);
+  background-size:17px 23px, 29px 31px;
+  background-position:3px 8px, 11px 15px;
+  opacity:.5;
+  clip-path:polygon(0 46%,7% 46%,7% 30%,14% 30%,14% 52%,23% 52%,23% 22%,31% 22%,31% 48%,40% 48%,40% 34%,48% 34%,48% 56%,57% 56%,57% 26%,66% 26%,66% 44%,75% 44%,75% 18%,84% 18%,84% 50%,93% 50%,93% 36%,100% 36%,100% 100%,0 100%);
+}
+.window-weather{
+  position:absolute;left:0;right:0;bottom:0;
+  padding:7px 10px 9px;
+  background:linear-gradient(180deg, transparent, rgba(6,10,20,.82));
+  color:#e9e2d6;
+  font-size:clamp(10px,1.5vw,12px);
+  line-height:1.5;
+  display:flex;justify-content:space-between;align-items:flex-end;gap:6px;
+}
+.window-weather b{font-size:clamp(13px,2vw,17px);font-weight:600;color:#fff}
+
+/* ============================================================
+   SECTION: calendar / 日程
+   ============================================================ */
+.calendar{
+  position:absolute;
+  left:calc(6% + clamp(150px,26vw,300px) + 26px);
+  top:12%;
+  width:clamp(74px,9vw,104px);
+  padding:0;
+  border:none;background:none;
+  cursor:pointer;
+  filter:drop-shadow(0 8px 14px var(--shadow));
+  transition:transform .3s ease;
+}
+.calendar:hover{transform:rotate(-2deg) translateY(-2px)}
+.calendar:focus-visible{outline:3px solid var(--accent);outline-offset:6px;border-radius:4px}
+.cal-head{
+  background:var(--accent);
+  color:#fff;
+  font-size:clamp(9px,1.3vw,11px);
+  letter-spacing:.14em;
+  padding:3px 0;
+  border-radius:4px 4px 0 0;
+  text-align:center;
+}
+.cal-body{
+  background:var(--paper);
+  border-radius:0 0 4px 4px;
+  padding:6px 4px 7px;
+  text-align:center;
+  box-shadow:inset 0 -2px 0 rgba(0,0,0,.05);
+}
+.cal-day{font-size:clamp(20px,3.4vw,30px);font-weight:700;line-height:1;color:var(--ink)}
+.cal-sub{font-size:clamp(8px,1.2vw,10px);color:var(--ink-faint);margin-top:3px}
+.cal-pin{
+  width:8px;height:8px;border-radius:50%;
+  background:var(--warm-deep);
+  margin:0 auto 3px;
+  box-shadow:0 1px 3px rgba(0,0,0,.3);
+}
+
+/* ============================================================
+   SECTION: desk / 任务
+   ============================================================ */
+.desk{
+  position:absolute;
+  right:4%;
+  bottom:22%;
+  width:clamp(190px,27vw,330px);
+  cursor:pointer;
+  transition:transform .3s ease;
+  background:none;border:none;padding:0;text-align:left;
+}
+.desk:hover{transform:translateY(-3px)}
+.desk:focus-visible{outline:3px solid var(--accent);outline-offset:6px;border-radius:6px}
+.desk-top{
+  height:12px;
+  border-radius:4px;
+  background:linear-gradient(180deg,#c9a481,#a8815f);
+  box-shadow:0 6px 14px var(--shadow);
+}
+.desk-legs{display:flex;justify-content:space-between;padding:0 14px}
+.desk-legs i{display:block;width:9px;height:clamp(38px,6vw,62px);background:linear-gradient(90deg,#a8815f,#8d6a4c);border-radius:0 0 3px 3px}
+.desk-items{
+  position:absolute;left:0;right:0;top:-46px;
+  display:flex;align-items:flex-end;justify-content:center;gap:8px;
+}
+.note{
+  background:var(--paper);
+  border-radius:3px;
+  padding:5px 7px;
+  font-size:clamp(8px,1.15vw,10px);
+  line-height:1.35;
+  color:var(--ink-soft);
+  box-shadow:0 3px 8px rgba(90,62,40,.25);
+  transform:rotate(-4deg);
+  max-width:90px;
+}
+.note.alt{transform:rotate(3deg);background:#fbf0d9}
+.note b{display:block;color:var(--accent);font-size:clamp(9px,1.25vw,11px);margin-bottom:2px}
+.lamp{
+  width:clamp(26px,3.6vw,40px);
+  align-self:flex-end;
+}
+.lamp-shade{
+  width:100%;aspect-ratio:1/.72;
+  background:linear-gradient(180deg,#f2b877,#dc9150);
+  border-radius:50% 50% 8% 8% / 62% 62% 20% 20%;
+  box-shadow:0 0 22px 8px rgba(255,190,120,.45);
+}
+.lamp-pole{width:3px;height:16px;background:#9c7854;margin:0 auto}
+.lamp-base{width:60%;height:5px;background:#8d6a4c;border-radius:3px;margin:0 auto}
+
+/* ============================================================
+   SECTION: plant / 种花
+   ============================================================ */
+.plant{
+  position:absolute;
+  left:8%;
+  bottom:16%;
+  width:clamp(66px,9vw,104px);
+  cursor:pointer;
+  background:none;border:none;padding:0;
+  transition:transform .3s ease;
+  transform-origin:bottom center;
+}
+.plant:hover{transform:scale(1.05)}
+.plant:focus-visible{outline:3px solid var(--accent);outline-offset:6px;border-radius:50%}
+.pot{
+  width:56%;margin:0 auto;
+  aspect-ratio:1/.85;
+  background:linear-gradient(180deg,#d98f6a,#b96f4c);
+  border-radius:6px 6px 14px 14px;
+  box-shadow:0 6px 12px var(--shadow), inset 0 2px 0 rgba(255,255,255,.25);
+}
+.stem{width:3px;height:clamp(20px,3.4vw,34px);background:var(--leaf);margin:0 auto -2px;border-radius:2px}
+.leaves{display:flex;justify-content:center;gap:0;margin-bottom:-2px}
+.leaves i{
+  display:block;width:16px;height:11px;
+  background:var(--leaf);
+  border-radius:50% 50% 50% 4px;
+  transform-origin:right center;
+}
+.leaves i:first-child{border-radius:50% 50% 4px 50%;transform:rotate(-18deg)}
+.leaves i:last-child{transform:rotate(18deg)}
+.flower{
+  width:16px;height:16px;margin:0 auto 4px;
+  background:radial-gradient(circle at 50% 50%, #ffe08a 0 22%, #f2778f 24% 100%);
+  border-radius:50%;
+  box-shadow:0 0 12px rgba(242,119,143,.5);
+  animation:bob 3.4s ease-in-out infinite;
+}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+
+/* ============================================================
+   SECTION: pet / 角色占位
+   ============================================================ */
+.pet{
+  position:absolute;
+  left:50%;
+  bottom:13%;
+  transform:translateX(-50%);
+  width:clamp(150px,21vw,270px);
+  pointer-events:none;
+  filter:drop-shadow(0 18px 26px rgba(90,62,40,.34));
+}
+.pet svg{width:100%;height:auto;display:block;animation:breathe 5.2s ease-in-out infinite;transform-origin:bottom center}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.018) translateY(-2px)}}
+.pet-badge{
+  position:absolute;left:50%;bottom:-6px;transform:translateX(-50%);
+  white-space:nowrap;
+  font-size:9px;letter-spacing:.05em;
+  color:var(--ink-faint);
+  background:rgba(253,246,236,.72);
+  border:1px dashed rgba(160,139,120,.7);
+  border-radius:20px;
+  padding:2px 8px;
+  pointer-events:none;
+}
+
+/* 表情气泡（她说话） */
+.bubbles{
+  position:absolute;
+  left:50%;
+  bottom:calc(13% + clamp(150px,21vw,270px) * .78);
+  transform:translateX(-50%);
+  width:min(88vw,420px);
+  display:flex;flex-direction:column;align-items:center;gap:8px;
+  pointer-events:none;
+  z-index:6;
+}
+.bubble{
+  background:var(--paper);
+  color:var(--ink);
+  border-radius:16px 16px 16px 5px;
+  padding:10px 15px;
+  font-size:clamp(13px,1.7vw,15px);
+  line-height:1.55;
+  box-shadow:0 8px 20px rgba(90,62,40,.2);
+  max-width:100%;
+  animation:bubbleIn .45s cubic-bezier(.2,.9,.3,1.2) both;
+  pointer-events:auto;
+}
+.bubble.you{
+  background:linear-gradient(180deg,#fff2e2,#ffe6cf);
+  border-radius:16px 16px 5px 16px;
+  align-self:flex-end;
+  color:var(--ink);
+}
+@keyframes bubbleIn{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+
+/* ============================================================
+   SECTION: composer / 输入
+   ============================================================ */
+.composer{
+  position:absolute;
+  left:50%;bottom:18px;
+  transform:translateX(-50%);
+  width:min(92vw,520px);
+  display:flex;align-items:center;gap:8px;
+  background:rgba(253,246,236,.94);
+  border:1px solid rgba(168,131,106,.35);
+  border-radius:26px;
+  padding:6px 6px 6px 16px;
+  box-shadow:0 10px 26px rgba(90,62,40,.26);
+  z-index:8;
+}
+.composer input{
+  flex:1;min-width:0;
+  border:none;background:transparent;outline:none;
+  font-family:inherit;
+  font-size:16px;
+  color:var(--ink);
+  padding:9px 0;
+}
+.composer input::placeholder{color:var(--ink-faint)}
+.send{
+  flex:0 0 auto;
+  width:42px;height:42px;
+  border:none;border-radius:50%;
+  background:linear-gradient(160deg,var(--warm-deep),var(--accent));
+  color:#fff;
+  font-size:17px;
+  cursor:pointer;
+  display:grid;place-items:center;
+  box-shadow:0 4px 12px rgba(217,112,74,.4);
+  transition:transform .2s ease,filter .2s ease;
+}
+.send:hover{filter:brightness(1.06)}
+.send:active{transform:scale(.94)}
+.send:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+
+/* ============================================================
+   SECTION: topbar / 记忆入口
+   ============================================================ */
+.topbar{
+  position:absolute;top:14px;right:14px;
+  display:flex;gap:8px;align-items:center;
+  z-index:9;
+}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;
+  min-height:36px;
+  padding:0 14px;
+  border-radius:20px;
+  border:1px solid rgba(168,131,106,.4);
+  background:rgba(253,246,236,.86);
+  color:var(--ink-soft);
+  font-family:inherit;
+  font-size:13px;
+  cursor:pointer;
+  box-shadow:0 4px 12px rgba(90,62,40,.14);
+  backdrop-filter:blur(6px);
+  transition:transform .2s ease,background .2s ease;
+}
+.chip:hover{background:var(--paper);transform:translateY(-1px)}
+.chip:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.chip .dot{width:6px;height:6px;border-radius:50%;background:var(--leaf);box-shadow:0 0 6px var(--leaf)}
+
+/* ============================================================
+   SECTION: panel / 浮层
+   ============================================================ */
+.scrim{
+  position:fixed;inset:0;
+  background:rgba(38,27,20,.42);
+  backdrop-filter:blur(3px);
+  opacity:0;pointer-events:none;
+  transition:opacity .28s ease;
+  z-index:20;
+}
+.scrim.on{opacity:1;pointer-events:auto}
+.panel{
+  position:fixed;
+  left:50%;top:50%;
+  transform:translate(-50%,-46%) scale(.97);
+  width:min(92vw,460px);
+  max-height:min(78dvh,620px);
+  background:var(--paper);
+  border-radius:var(--radius);
+  box-shadow:0 24px 60px rgba(38,27,20,.4);
+  opacity:0;pointer-events:none;
+  transition:opacity .28s ease,transform .28s ease;
+  z-index:21;
+  display:flex;flex-direction:column;
+  overflow:hidden;
+}
+.panel.on{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
+.panel-head{
+  padding:16px 18px 12px;
+  border-bottom:1px solid rgba(168,131,106,.22);
+  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+}
+.panel-head h2{margin:0;font-size:16px;font-weight:600;color:var(--ink)}
+.panel-head p{margin:4px 0 0;font-size:12px;color:var(--ink-faint);line-height:1.5}
+.close{
+  flex:0 0 auto;
+  width:32px;height:32px;border-radius:50%;
+  border:none;background:rgba(168,131,106,.14);
+  color:var(--ink-soft);font-size:16px;cursor:pointer;
+  display:grid;place-items:center;
+}
+.close:hover{background:rgba(168,131,106,.26)}
+.panel-body{padding:14px 18px 20px;overflow-y:auto;min-height:0}
+.panel-body::-webkit-scrollbar{width:6px}
+.panel-body::-webkit-scrollbar-thumb{background:rgba(168,131,106,.35);border-radius:3px}
+
+/* 通用列表行 */
+.row{
+  display:flex;gap:11px;align-items:flex-start;
+  padding:11px 0;
+  border-bottom:1px dashed rgba(168,131,106,.24);
+}
+.row:last-child{border-bottom:none}
+.row-main{flex:1;min-width:0}
+.row-title{font-size:14px;color:var(--ink);line-height:1.45;word-break:break-word}
+.row-meta{font-size:11px;color:var(--ink-faint);margin-top:3px}
+.tick{
+  flex:0 0 auto;width:17px;height:17px;margin-top:2px;
+  border-radius:50%;border:2px solid rgba(168,131,106,.5);
+}
+.tick.done{background:var(--leaf);border-color:var(--leaf);position:relative}
+.tick.done::after{
+  content:"";position:absolute;left:4px;top:1px;
+  width:4px;height:8px;
+  border:solid #fff;border-width:0 2px 2px 0;
+  transform:rotate(42deg);
+}
+.tick.now{border-color:var(--accent);box-shadow:0 0 0 3px rgba(217,112,74,.18)}
+
+/* 记忆时间线 */
+.timeline{position:relative;padding-left:20px}
+.timeline::before{
+  content:"";position:absolute;left:5px;top:6px;bottom:6px;width:2px;
+  background:linear-gradient(180deg,rgba(217,112,74,.5),rgba(168,131,106,.16));
+}
+.tl-item{position:relative;padding:0 0 18px}
+.tl-item::before{
+  content:"";position:absolute;left:-19px;top:5px;
+  width:8px;height:8px;border-radius:50%;
+  background:var(--warm-deep);
+  box-shadow:0 0 0 3px rgba(253,246,236,1),0 0 0 5px rgba(240,154,82,.2);
+}
+.tl-item.latest::before{background:var(--accent);width:10px;height:10px;left:-20px}
+.tl-date{font-size:11px;color:var(--accent);letter-spacing:.03em;margin-bottom:3px}
+.tl-text{font-size:13.5px;line-height:1.6;color:var(--ink)}
+.tl-tag{
+  display:inline-block;margin-top:5px;
+  font-size:10px;color:var(--ink-faint);
+  border:1px solid rgba(168,131,106,.4);
+  border-radius:10px;padding:1px 7px;
+}
+
+/* 天气卡 */
+.weather-hero{
+  display:flex;align-items:center;gap:14px;
+  padding:4px 0 14px;
+  border-bottom:1px dashed rgba(168,131,106,.24);
+  margin-bottom:6px;
+}
+.weather-icon{font-size:40px;line-height:1}
+.weather-temp{font-size:32px;font-weight:600;letter-spacing:-.02em;color:var(--ink)}
+.weather-desc{font-size:13px;color:var(--ink-soft);line-height:1.6;margin-top:2px}
+
+/* 花的状态 */
+.plant-hero{display:flex;gap:16px;align-items:center;padding-bottom:14px;border-bottom:1px dashed rgba(168,131,106,.24);margin-bottom:8px}
+.plant-figure{
+  flex:0 0 74px;width:74px;height:88px;
+  display:grid;place-items:center;
+  background:radial-gradient(circle at 50% 70%, rgba(111,154,99,.16), transparent 70%);
+}
+.plant-name{font-size:15px;font-weight:600;margin:0 0 4px}
+.plant-desc{font-size:12.5px;color:var(--ink-soft);line-height:1.6}
+.grow{display:flex;gap:5px;margin-top:8px}
+.grow i{display:block;height:5px;flex:1;border-radius:3px;background:rgba(168,131,106,.22)}
+.grow i.on{background:var(--leaf)}
+
+/* 底部操作 */
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.act{
+  min-height:40px;
+  padding:0 16px;
+  border-radius:20px;
+  border:1px solid rgba(168,131,106,.4);
+  background:#fff;
+  color:var(--ink-soft);
+  font-family:inherit;font-size:13px;cursor:pointer;
+  transition:background .2s ease,border-color .2s ease;
+}
+.act:hover{background:#fff6e9;border-color:var(--accent)}
+.act.primary{background:linear-gradient(160deg,var(--warm-deep),var(--accent));border:none;color:#fff}
+.act.primary:hover{filter:brightness(1.05)}
+
+/* ============================================================
+   SECTION: hint / 首次引导
+   ============================================================ */
+.hint{
+  position:absolute;inset:0;
+  pointer-events:none;
+  z-index:7;
+  opacity:1;
+  transition:opacity .6s ease;
+}
+.hint.gone{opacity:0}
+.hint-ring{
+  position:absolute;
+  border:2px dashed rgba(217,112,74,.6);
+  border-radius:50%;
+  animation:pulse 2.4s ease-in-out infinite;
+}
+@keyframes pulse{0%,100%{transform:scale(1);opacity:.75}50%{transform:scale(1.07);opacity:.35}}
+
+/* ============================================================
+   SECTION: footer note
+   ============================================================ */
+.demo-note{
+  position:absolute;left:14px;bottom:10px;
+  font-size:10px;color:rgba(74,59,49,.55);
+  max-width:44%;
+  line-height:1.4;
+  z-index:5;
+  pointer-events:none;
+}
+
+/* ============================================================
+   SECTION: responsive
+   ============================================================ */
+@media (max-width:820px){
+  .calendar{top:9%;left:auto;right:6%}
+  .desk{right:3%;bottom:26%;width:clamp(150px,38vw,220px)}
+  .plant{left:5%;bottom:22%;width:clamp(58px,15vw,80px)}
+  .window{width:clamp(120px,34vw,180px);left:5%;top:7%}
+  .pet{width:clamp(130px,38vw,200px);bottom:16%}
+  .bubbles{bottom:calc(16% + clamp(130px,38vw,200px) * .74);width:92vw}
+  .composer{bottom:12px}
+  .demo-note{display:none}
+}
+@media (max-width:430px){
+  .topbar{top:10px;right:10px;gap:6px}
+  .chip{font-size:12px;min-height:32px;padding:0 11px}
+  .bubble{font-size:13px;padding:9px 13px}
+}
+@media (max-height:600px) and (orientation:landscape){
+  .pet{width:clamp(110px,17vw,180px);bottom:10%}
+  .bubbles{bottom:calc(10% + clamp(110px,17vw,180px) * .74)}
+}
+</style>
+</head>
+<body>
+
+<!-- SECTION: room -->
+<div class="room" id="room">
+  <div class="ambient-light"></div>
+
+  <!-- 窗（天气） -->
+  <button class="window" id="btnWindow" aria-label="看看窗外天气">
+    <div class="moon"></div>
+    <div class="star" style="left:22%;top:18%"></div>
+    <div class="star" style="left:38%;top:31%;opacity:.5"></div>
+    <div class="star" style="left:63%;top:14%;opacity:.65"></div>
+    <div class="star" style="left:15%;top:44%;opacity:.4"></div>
+    <div class="city"></div>
+    <div class="city-lights"></div>
+    <div class="window-bar v"></div>
+    <div class="window-bar h"></div>
+    <div class="window-weather">
+      <span id="winText">夜里 12°</span>
+      <b>阴</b>
+    </div>
+  </button>
+
+  <!-- 日历（日程） -->
+  <button class="calendar" id="btnCalendar" aria-label="看看日程">
+    <div class="cal-head">NOV</div>
+    <div class="cal-body">
+      <div class="cal-pin"></div>
+      <div class="cal-day" id="calDay">20</div>
+      <div class="cal-sub" id="calSub">周五 · 2 件事</div>
+    </div>
+  </button>
+
+  <!-- 书桌（任务） -->
+  <button class="desk" id="btnDesk" aria-label="看看今天的任务">
+    <div class="desk-items">
+      <div class="note">聊天窗位置<br>bug 还没改</div>
+      <div class="lamp">
+        <div class="lamp-shade"></div>
+        <div class="lamp-pole"></div>
+        <div class="lamp-base"></div>
+      </div>
+      <div class="note alt"><b>今天</b>交作品帖</div>
+    </div>
+    <div class="desk-top"></div>
+    <div class="desk-legs"><i></i><i></i></div>
+  </button>
+
+  <!-- 花盆（种花） -->
+  <button class="plant" id="btnPlant" aria-label="看看那盆花">
+    <div class="flower"></div>
+    <div class="leaves"><i></i><i></i></div>
+    <div class="stem"></div>
+    <div class="pot"></div>
+  </button>
+
+  <!-- 角色占位 -->
+  <div class="pet">
+    <svg viewBox="0 0 200 300" role="img" aria-label="她的占位形象，等待接入 Live2D 模型">
+      <defs>
+        <linearGradient id="hairG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#5a4038"/>
+          <stop offset="100%" stop-color="#3d2b26"/>
+        </linearGradient>
+        <linearGradient id="dressG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f7ede0"/>
+          <stop offset="100%" stop-color="#e3d0bd"/>
+        </linearGradient>
+        <linearGradient id="skinG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#fbe3d2"/>
+          <stop offset="100%" stop-color="#f3cdb6"/>
+        </linearGradient>
+      </defs>
+      <!-- 后发 -->
+      <path d="M56 96c0-30 20-52 44-52s44 22 44 52c0 34 6 62 10 96H46c4-34 10-62 10-96z" fill="url(#hairG)"/>
+      <!-- 身体 -->
+      <path d="M68 168c0-14 12-24 32-24s32 10 32 24l8 78H60z" fill="url(#dressG)"/>
+      <!-- 手臂 -->
+      <path d="M70 176c-8 10-12 24-12 40 0 6 8 7 9 1 2-13 6-24 11-32z" fill="url(#skinG)"/>
+      <path d="M130 176c8 10 12 24 12 40 0 6-8 7-9 1-2-13-6-24-11-32z" fill="url(#skinG)"/>
+      <!-- 脖子 -->
+      <rect x="94" y="146" width="12" height="16" rx="5" fill="#eec6ad"/>
+      <!-- 脸 -->
+      <ellipse cx="100" cy="118" rx="32" ry="35" fill="url(#skinG)"/>
+      <!-- 前发 -->
+      <path d="M68 112c0-26 14-44 32-44s32 18 32 44c0 6-2 10-3 13-4-12-12-20-29-20s-25 8-29 20c-1-3-3-7-3-13z" fill="url(#hairG)"/>
+      <path d="M70 104c-4 18-2 38 2 54-8-14-11-34-6-52z" fill="url(#hairG)"/>
+      <path d="M130 104c4 18 2 38-2 54 8-14 11-34 6-52z" fill="url(#hairG)"/>
+      <!-- 眼睛（微笑闭眼） -->
+      <path d="M82 121q7-7 14 0" stroke="#3d2b26" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+      <path d="M104 121q7-7 14 0" stroke="#3d2b26" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+      <!-- 腮红 -->
+      <ellipse cx="80" cy="132" rx="7" ry="4" fill="#f1a08c" opacity=".55"/>
+      <ellipse cx="120" cy="132" rx="7" ry="4" fill="#f1a08c" opacity=".55"/>
+      <!-- 嘴 -->
+      <path d="M94 137q6 5 12 0" stroke="#c9736b" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+      <!-- 衣领 -->
+      <path d="M88 158q12 8 24 0" stroke="#cbb49c" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <span class="pet-badge">Live2D 模型待接入</span>
+  </div>
+
+  <!-- 她的气泡 -->
+  <div class="bubbles" id="bubbles"></div>
+
+  <!-- 顶部入口 -->
+  <div class="topbar">
+    <button class="chip" id="btnMemory"><span class="dot"></span>她记得的事</button>
+  </div>
+
+  <!-- 输入 -->
+  <form class="composer" id="composer" autocomplete="off">
+    <input id="input" type="text" placeholder="和小轩说点什么…" aria-label="输入消息" maxlength="200">
+    <button class="send" type="submit" aria-label="发送">↑</button>
+  </form>
+
+  <p class="demo-note">演示版：对话与记忆均为本地模拟数据，用于展示交互形态；完整版接入真实情绪引擎与记忆检索。</p>
+</div>
+
+<!-- SECTION: scrim -->
+<div class="scrim" id="scrim"></div>
+
+<!-- SECTION: panel -->
+<div class="panel" id="panel" role="dialog" aria-modal="true" aria-labelledby="panelTitle">
+  <div class="panel-head">
+    <div>
+      <h2 id="panelTitle">标题</h2>
+      <p id="panelSub">副标题</p>
+    </div>
+    <button class="close" id="btnClose" aria-label="关闭">✕</button>
+  </div>
+  <div class="panel-body" id="panelBody"></div>
+</div>
+
+<script>
+/* ============================================================
+   SECTION: data (演示数据)
+   ============================================================ */
+var MEMORY = [
+  { date: "今天 · 15:12", text: "你说要给桌宠的聊天窗加个位置修正，屏幕上缩放之后窗口跑到左边去了。", tag: "待办" },
+  { date: "11 月 18 日", text: "你连着三天都在弄同一个项目，说「再改一版就好了」。", tag: "情绪" },
+  { date: "11 月 16 日", text: "你提到晚上经常忘记喝水，说想找个人提醒你。", tag: "习惯" },
+  { date: "11 月 11 日", text: "你说比起「加油」，更想听人说「这里可以这样改」。", tag: "偏好" },
+  { date: "11 月 6 日", text: "你第一次说「你记得我说过的话，这有点吓人」。", tag: "关系" }
+];
+
+var TASKS = [
+  { t: "改聊天窗展开时的位置计算", m: "昨天提到 · 还挂着", s: "now" },
+  { t: "写赛 1 的作品帖", m: "今天 18:00 前 · 5 个部分", s: "" },
+  { t: "确认参赛模型的授权", m: "已完成 · 换成官方样例模型", s: "done" },
+  { t: "把历史聊天记录导入建档", m: "已完成 · 3,170 条口语", s: "done" }
+];
+
+var AGENDA = [
+  { t: "18:00 前发作品帖", m: "赛 1 截止", s: "now" },
+  { t: "晚上 21:00", m: "和她复盘今天卡住的地方", s: "" }
+];
+
+var PLANT = {
+  name: "还没起名的花",
+  day: 12,
+  stage: "第三片叶子刚展开",
+  note: "它今天有点蔫，可能是窗边晒太久了。你上次说想给它起个名字，还没起。"
+};
+
+var REPLIES = [
+  { k: ["累", "烦", "困", "难受"], r: "那先别弄了。|||要不要我把今天剩下的挪到明天？" },
+  { k: ["bug", "报错", "错", "不行"], r: "哪一段？|||你把报错贴给我，我帮你看是哪一层的问题。" },
+  { k: ["你好", "在吗", "在不在"], r: "在。|||我一直在这儿，只是刚才没出声。" },
+  { k: ["花", "浇水"], r: "它今天有点蔫。|||你要不要去看看？我总觉得它想被夸一句。" },
+  { k: ["记得", "记忆", "忘"], r: "我记得的都列在右上角那本册子里。|||你可以翻，也可以让我忘掉某一条。" },
+  { k: ["你是谁", "你叫什么"], r: "小轩。|||不过你可以给我起别的名字——这个我一直在等你开口。" },
+  { k: ["谢谢", "谢了"], r: "嗯。|||不用谢，我又不是客服。" }
+];
+
+var FALLBACK = [
+  "嗯，我在听。|||你继续说。",
+  "这个我记下了。|||等你想聊的时候再展开。",
+  "你说的我大概明白了。|||要不要我先帮你记一条？",
+  "好。|||那我们先从最小的一步开始？"
+];
+
+/* ============================================================
+   SECTION: helpers
+   ============================================================ */
+function $(id) { return document.getElementById(id); }
+
+function addBubble(text, mine) {
+  var wrap = $("bubbles");
+  var el = document.createElement("div");
+  el.className = "bubble" + (mine ? " you" : "");
+  el.textContent = text;
+  wrap.appendChild(el);
+  // 最多保留 4 条，避免挤出屏幕
+  while (wrap.children.length > 4) { wrap.removeChild(wrap.firstChild); }
+  return el;
+}
+
+/* 说一句话，按 ||| 拆成多个气泡依次出现 */
+function say(text, delay) {
+  var parts = String(text).split("|||").filter(function (s) { return s.trim(); });
+  var base = delay || 0;
+  parts.forEach(function (p, i) {
+    setTimeout(function () { addBubble(p.trim(), false); }, base + i * 620);
+  });
+  return base + parts.length * 620;
+}
+
+/* ============================================================
+   SECTION: panel 通用
+   ============================================================ */
+var panel = $("panel"), scrim = $("scrim"), panelBody = $("panelBody");
+
+function openPanel(title, sub) {
+  $("panelTitle").textContent = title;
+  $("panelSub").textContent = sub || "";
+  panel.classList.add("on");
+  scrim.classList.add("on");
+  panelBody.scrollTop = 0;
+}
+function closePanel() {
+  panel.classList.remove("on");
+  scrim.classList.remove("on");
+}
+$("btnClose").addEventListener("click", closePanel);
+scrim.addEventListener("click", closePanel);
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape") { closePanel(); }
+});
+
+/* ============================================================
+   SECTION: 记忆抽屉
+   ============================================================ */
+$("btnMemory").addEventListener("click", function () {
+  openPanel("她记得的事", "按时间倒序 · 这些是她从对话里留下的");
+  panelBody.textContent = "";
+
+  var tl = document.createElement("div");
+  tl.className = "timeline";
+
+  MEMORY.forEach(function (m, i) {
+    var item = document.createElement("div");
+    item.className = "tl-item" + (i === 0 ? " latest" : "");
+
+    var d = document.createElement("div");
+    d.className = "tl-date";
+    d.textContent = m.date;
+
+    var t = document.createElement("div");
+    t.className = "tl-text";
+    t.textContent = m.text;
+
+    var tag = document.createElement("span");
+    tag.className = "tl-tag";
+    tag.textContent = m.tag;
+
+    item.appendChild(d);
+    item.appendChild(t);
+    item.appendChild(tag);
+    tl.appendChild(item);
+  });
+
+  panelBody.appendChild(tl);
+
+  var note = document.createElement("p");
+  note.style.cssText = "font-size:11.5px;color:var(--ink-faint);line-height:1.6;margin:16px 0 0";
+  note.textContent = "完整版中，每一条都可以点开溯源到原始对话，也可以让她忘掉。";
+  panelBody.appendChild(note);
+});
+
+/* ============================================================
+   SECTION: 任务
+   ============================================================ */
+$("btnDesk").addEventListener("click", function () {
+  openPanel("桌上的事", "她替你记着的几件");
+  panelBody.textContent = "";
+
+  TASKS.forEach(function (task) {
+    var row = document.createElement("div");
+    row.className = "row";
+
+    var tick = document.createElement("span");
+    tick.className = "tick" + (task.s ? " " + task.s : "");
+
+    var main = document.createElement("div");
+    main.className = "row-main";
+
+    var title = document.createElement("div");
+    title.className = "row-title";
+    title.textContent = task.t;
+
+    var meta = document.createElement("div");
+    meta.className = "row-meta";
+    meta.textContent = task.m;
+
+    main.appendChild(title);
+    main.appendChild(meta);
+    row.appendChild(tick);
+    row.appendChild(main);
+    panelBody.appendChild(row);
+  });
+
+  var acts = document.createElement("div");
+  acts.className = "actions";
+  var b1 = document.createElement("button");
+  b1.className = "act primary";
+  b1.textContent = "让她提醒我";
+  b1.addEventListener("click", function () {
+    closePanel();
+    setTimeout(function () { say("好，那我到点叫你。|||别嫌我烦。", 0); }, 260);
+  });
+  var b2 = document.createElement("button");
+  b2.className = "act";
+  b2.textContent = "我想加一件";
+  b2.addEventListener("click", function () {
+    closePanel();
+    $("input").value = "帮我记一件事：";
+    $("input").focus();
+  });
+  acts.appendChild(b1);
+  acts.appendChild(b2);
+  panelBody.appendChild(acts);
+});
+
+/* ============================================================
+   SECTION: 日程
+   ============================================================ */
+$("btnCalendar").addEventListener("click", function () {
+  openPanel("今天", "11 月 20 日 · 周五");
+  panelBody.textContent = "";
+
+  AGENDA.forEach(function (a) {
+    var row = document.createElement("div");
+    row.className = "row";
+    var tick = document.createElement("span");
+    tick.className = "tick" + (a.s ? " " + a.s : "");
+    var main = document.createElement("div");
+    main.className = "row-main";
+    var title = document.createElement("div");
+    title.className = "row-title";
+    title.textContent = a.t;
+    var meta = document.createElement("div");
+    meta.className = "row-meta";
+    meta.textContent = a.m;
+    main.appendChild(title);
+    main.appendChild(meta);
+    row.appendChild(tick);
+    row.appendChild(main);
+    panelBody.appendChild(row);
+  });
+
+  var p = document.createElement("p");
+  p.style.cssText = "font-size:12.5px;color:var(--ink-soft);line-height:1.7;margin:14px 0 0";
+  p.textContent = "晚上那一栏是她自己加的。她说「你今天话比平时少，想跟你聊聊」。";
+  panelBody.appendChild(p);
+});
+
+/* ============================================================
+   SECTION: 天气
+   ============================================================ */
+$("btnWindow").addEventListener("click", function () {
+  openPanel("窗外", "夜里 · 你那边");
+  panelBody.textContent = "";
+
+  var hero = document.createElement("div");
+  hero.className = "weather-hero";
+
+  var icon = document.createElement("div");
+  icon.className = "weather-icon";
+  icon.textContent = "☾";
+
+  var box = document.createElement("div");
+  var temp = document.createElement("div");
+  temp.className = "weather-temp";
+  temp.textContent = "12°";
+  var desc = document.createElement("div");
+  desc.className = "weather-desc";
+  desc.textContent = "阴 · 明天降 4 度，早上有风";
+
+  box.appendChild(temp);
+  box.appendChild(desc);
+  hero.appendChild(icon);
+  hero.appendChild(box);
+  panelBody.appendChild(hero);
+
+  var lines = [
+    "你上次说降温的时候容易忘穿外套。",
+    "明天早上要不要我叫你一声？"
+  ];
+  lines.forEach(function (l) {
+    var row = document.createElement("div");
+    row.className = "row";
+    var main = document.createElement("div");
+    main.className = "row-main";
+    var title = document.createElement("div");
+    title.className = "row-title";
+    title.textContent = l;
+    main.appendChild(title);
+    row.appendChild(main);
+    panelBody.appendChild(row);
+  });
+
+  var acts = document.createElement("div");
+  acts.className = "actions";
+  var ok = document.createElement("button");
+  ok.className = "act primary";
+  ok.textContent = "好，叫我";
+  ok.addEventListener("click", function () {
+    closePanel();
+    setTimeout(function () { say("记下了。|||明天早上七点二十，我喊你。", 0); }, 260);
+  });
+  acts.appendChild(ok);
+  panelBody.appendChild(acts);
+
+  var note = document.createElement("p");
+  note.style.cssText = "font-size:11px;color:var(--ink-faint);line-height:1.6;margin:14px 0 0";
+  note.textContent = "演示数据。完整版接入真实天气接口；城市由你告诉我，她不读你的位置。";
+  panelBody.appendChild(note);
+});
+
+/* ============================================================
+   SECTION: 花
+   ============================================================ */
+$("btnPlant").addEventListener("click", function () {
+  openPanel("那盆花", "种下第 " + PLANT.day + " 天");
+  panelBody.textContent = "";
+
+  var hero = document.createElement("div");
+  hero.className = "plant-hero";
+
+  var fig = document.createElement("div");
+  fig.className = "plant-figure";
+  fig.innerHTML = '<svg viewBox="0 0 60 74" width="60" height="74">' +
+    '<path d="M30 46V26" stroke="#6f9a63" stroke-width="3" stroke-linecap="round"/>' +
+    '<ellipse cx="21" cy="34" rx="9" ry="6" fill="#6f9a63" transform="rotate(-20 21 34)"/>' +
+    '<ellipse cx="39" cy="30" rx="9" ry="6" fill="#7aa96d" transform="rotate(20 39 30)"/>' +
+    '<circle cx="30" cy="20" r="8" fill="#f2778f"/>' +
+    '<circle cx="30" cy="20" r="3.4" fill="#ffe08a"/>' +
+    '<path d="M18 48h24l-3 20H21z" fill="#c87a55"/>' +
+    '<rect x="17" y="46" width="26" height="5" rx="2" fill="#d98f6a"/>' +
+    '</svg>';
+
+  var info = document.createElement("div");
+  var nm = document.createElement("p");
+  nm.className = "plant-name";
+  nm.textContent = PLANT.name;
+  var ds = document.createElement("div");
+  ds.className = "plant-desc";
+  ds.textContent = PLANT.stage + "。" + PLANT.note;
+  var grow = document.createElement("div");
+  grow.className = "grow";
+  for (var i = 0; i < 7; i++) {
+    var seg = document.createElement("i");
+    if (i < 3) { seg.className = "on"; }
+    grow.appendChild(seg);
+  }
+  info.appendChild(nm);
+  info.appendChild(ds);
+  info.appendChild(grow);
+
+  hero.appendChild(fig);
+  hero.appendChild(info);
+  panelBody.appendChild(hero);
+
+  var acts = document.createElement("div");
+  acts.className = "actions";
+  var water = document.createElement("button");
+  water.className = "act primary";
+  water.textContent = "浇一点水";
+  water.addEventListener("click", function () {
+    closePanel();
+    setTimeout(function () {
+      say("浇了。|||它好像精神了一点，也可能是我想多了。", 0);
+    }, 260);
+  });
+  var name = document.createElement("button");
+  name.className = "act";
+  name.textContent = "给它起个名字";
+  name.addEventListener("click", function () {
+    closePanel();
+    $("input").value = "花的名字叫：";
+    $("input").focus();
+  });
+  acts.appendChild(water);
+  acts.appendChild(name);
+  panelBody.appendChild(acts);
+});
+
+/* ============================================================
+   SECTION: 对话
+   ============================================================ */
+var composer = $("composer"), input = $("input");
+
+function respond(text) {
+  var low = text.toLowerCase();
+  for (var i = 0; i < REPLIES.length; i++) {
+    var item = REPLIES[i];
+    for (var j = 0; j < item.k.length; j++) {
+      if (low.indexOf(item.k[j]) !== -1) { return item.r; }
+    }
+  }
+  return FALLBACK[Math.floor(Math.random() * FALLBACK.length)];
+}
+
+composer.addEventListener("submit", function (e) {
+  e.preventDefault();
+  var v = input.value.trim();
+  if (!v) { return; }
+  hideHint();
+  addBubble(v, true);
+  input.value = "";
+  setTimeout(function () { say(respond(v), 0); }, 520);
+});
+
+/* ============================================================
+   SECTION: 首次引导
+   ============================================================ */
+function hideHint() {
+  var h = document.querySelector(".hint");
+  if (h) { h.classList.add("gone"); }
+}
+
+/* ============================================================
+   SECTION: 开场（核心：3 秒内主动开口，且引用记忆）
+   ============================================================ */
+function opening() {
+  // 第一条：打招呼，很轻
+  setTimeout(function () {
+    say("你回来了。", 0);
+  }, 700);
+
+  // 第二条：引用记忆——这是最强的差异化证明
+  setTimeout(function () {
+    say("上次你说要给聊天窗加个位置修正，|||屏幕上缩放之后窗口跑到左边去了。|||改完了吗？", 0);
+  }, 2300);
+
+  // 第三条：顺着记忆往下走，展示她有自己的判断
+  setTimeout(function () {
+    say("没改完也没关系。|||我把这件事记在桌上了，你哪天想收尾就翻一下。", 0);
+  }, 6200);
+}
+
+opening();
+</script>
+</body>
+</html>
