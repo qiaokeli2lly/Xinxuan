@@ -142,15 +142,23 @@ _DISPLAY_NAMES = {
     "shy": "害羞",
     "greet": "打招呼",
     "dance": "跳舞",
-    "spin": "转圈",
+    "spin": "转身",
     "blink": "眨眼",
     "smile": "微笑",
     "sad": "难过",
     "blow_heart": "比心",
     "bow": "鞠躬",
+    "squat": "下蹲",
+    "high_knee": "高抬腿",
     "blow_kiss": "飞吻",
     "hug": "拥抱",
     "salute": "敬礼",
+    "confused": "困惑",
+    "startle": "受惊",
+    "faint": "假装晕倒",
+    "stomp": "跺脚",
+    "pounce": "猫爪扑",
+    "dizzy": "晕乎乎",
 }
 
 # 动作名 → 触发词（顺序有意义：先匹配更具体的）。
@@ -164,15 +172,23 @@ _TRIGGER_WORDS = {
     "shy": ("害羞", "脸红", "不好意思", "想你", "想你了", "想你啦"),
     "greet": ("打招呼", "问好", "招呼"),
     "dance": ("跳舞", "跳个舞", "跳一段", "起舞"),
-    "spin": ("转圈", "转个圈", "旋转"),
+    "spin": ("转身", "转个身", "转圈", "转个圈", "旋转"),
     "blink": ("眨眼", "wink"),
     "sad": ("难过", "伤心", "委屈", "不开心", "想哭"),
     "smile": ("开心", "高兴", "笑一个", "微笑"),
     "blow_heart": ("比心", "比个心", "比心心", "爱心"),
     "bow": ("鞠躬", "鞠个躬", "弯腰"),
+    "squat": ("下蹲", "蹲下", "蹲一蹲", "蹲个"),
+    "high_knee": ("高抬腿", "抬腿", "高抬", "抬个腿"),
     "blow_kiss": ("飞吻", "飞个吻", "亲一个", "么么哒"),
     "hug": ("拥抱", "抱抱", "抱一个", "要抱抱"),
     "salute": ("敬礼", "敬个礼", "立正"),
+    "confused": ("困惑", "疑惑", "不懂", "啊这", "歪头"),
+    "startle": ("吓一跳", "吓我", "吓人", "吃惊", "受惊", "吓到", "被吓"),
+    "faint": ("晕倒", "装死", "倒下", "昏倒", "假装晕"),
+    "stomp": ("跺脚", "生气跺脚", "踩一脚", "跺跺脚"),
+    "pounce": ("猫爪", "扑过来", "扑一下", "扑上去", "嗷呜"),
+    "dizzy": ("头晕", "晕乎乎", "转晕", "好晕"),
 }
 
 assert set(_DISPLAY_NAMES) <= VALID_ACTION_SET, (
@@ -298,6 +314,31 @@ def _guard_composable_name(action_id: str, source: str) -> str | None:
     return "action_invalid"
 
 
+# 只有 3D 角色窗实现的动作：不进入 Live2D 的 VALID_ACTIONS（后者要求参数曲线实现），
+# 由 3D 渲染层直接播放同名配方。名字与触发词在这里单列，避免污染语义标准。
+VRM_ONLY_ACTIONS: dict[str, str] = {
+    "peek": "偷看",
+    "march": "原地踏步",
+}
+VRM_ONLY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "peek": ("偷看", "偷偷看", "瞄一眼", "瞄一下", "探头"),
+    "march": ("原地踏步", "踏步", "踏步走", "踏步走两步"),
+}
+
+
+def is_vrm_only(action_id: str | None) -> bool:
+    return bool(action_id) and action_id in VRM_ONLY_ACTIONS
+
+
+def vrm_only_timeline(action_id: str) -> dict:
+    """3D 专属动作只需要 action_id（曲线在渲染层 actions.json 里）。"""
+    return {
+        "action_id": action_id,
+        "action_name": VRM_ONLY_ACTIONS.get(action_id, action_id),
+        "duration": 4.0 if action_id == "march" else 3.0,
+    }
+
+
 def detect_action_intent(user_input: str) -> str | None:
     """识别用户是否在要求做动作，返回动作 ID；无意图返回 None。
 
@@ -308,15 +349,21 @@ def detect_action_intent(user_input: str) -> str | None:
         return None
 
     matched: str | None = None
-    for action_id, words in ACTION_KEYWORDS.items():
+    for action_id, words in VRM_ONLY_KEYWORDS.items():
         if any(w in text for w in words):
             matched = action_id
             break
     if matched is None:
+        for action_id, words in ACTION_KEYWORDS.items():
+            if any(w in text for w in words):
+                matched = action_id
+                break
+    if matched is None:
         return None
 
     # 关键词命中后立刻过闸门：未声明或未实现的名字不允许继续流向 compose
-    if _guard_composable_name(matched, "keyword_rule") is not None:
+    # 3D 专属动作不经过 Live2D 动作库，由渲染层直接播放
+    if not is_vrm_only(matched) and _guard_composable_name(matched, "keyword_rule") is not None:
         return None
 
     is_command = any(h in text for h in _COMMAND_HINTS)

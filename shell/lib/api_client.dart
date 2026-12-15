@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -25,7 +26,7 @@ class ApiException implements Exception {
 
 /// 友好的超时报错文案（避免冷冰冰 TimeoutException）。
 const String _timeoutHint =
-    '连接超时了，薇薇安可能还在努力思考，请稍后再试~';
+    '连接超时了，她可能还在努力思考，请稍后再试~';
 
 class ApiClient {
   static const String baseUrl = 'http://127.0.0.1:8010';
@@ -42,10 +43,15 @@ class ApiClient {
   ApiClient({http.Client? client}) : _client = client ?? http.Client();
 
   /// 发送一条聊天消息，返回助手的回复。
-  Future<ChatResponse> chat(String message, {String? sessionId}) async {
+  /// imageBase64 非空时，后端会先识图再让角色回应。
+  Future<ChatResponse> chat(String message, {String? sessionId,
+      String characterBackend = '3d', String? imageBase64}) async {
     final body = <String, dynamic>{
       'message': message,
+      'character_backend': characterBackend,
       if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
+      if (imageBase64 != null && imageBase64.isNotEmpty)
+        'image_base64': imageBase64,
     };
     final json = await _post('/chat', body: body);
     return ChatResponse.fromJson(json);
@@ -199,6 +205,31 @@ class ApiClient {
     return _asMap(await _get('/memory/ledger?limit=$limit'));
   }
 
+  /// 她记住的你：自动抽取的画像事实与事件/计划事实。
+  Future<Map<String, dynamic>> memoryFacts({
+    bool includeExpired = false,
+    int limit = 200,
+  }) async {
+    return _asMap(await _get('/memory/facts', query: {
+      'include_expired': includeExpired.toString(),
+      'limit': limit.toString(),
+    }));
+  }
+
+  /// 删除一条自动事实（画像或事件/计划）。
+  Future<Map<String, dynamic>> deleteMemoryFact({
+    required String kind,
+    required String factId,
+    String reason = '用户在记忆面板手动删除',
+  }) async {
+    return _asMap(await _post('/memory/facts/delete', body: {
+      'kind': kind,
+      'fact_id': factId,
+      'confirm': true,
+      'reason': reason,
+    }));
+  }
+
   /// 保存一条大模型现场生成（自学习）的动作图纸。
   Future<Map<String, dynamic>> saveCustomMotion({
     required String name,
@@ -213,21 +244,74 @@ class ApiClient {
     return _asMap(await _post('/action/save_custom', body: body));
   }
 
-  /// 列出所有可用头像（列表项，不含 base64 大字段）。
-  Future<List<AvatarListItem>> listAvatars() async {
-    final data = await _get('/avatar/list');
-    if (data is List) {
-      return data
-          .map((e) => AvatarListItem.fromJson(_asMap(e)))
-          .toList();
-    }
-    return const [];
-  }
-
   /// 获取角色面板数据（OCEAN / PAD / affinity / 用户画像 tags）。
   Future<Map<String, dynamic>> fetchPanel() async {
     final data = await _get('/state/panel');
     return _asMap(data);
+  }
+
+  // ==================== 表情包 / 图片素材库 ====================
+
+  /// 后端素材 URL 是 `/static/...` 相对路径，Flutter 的 Image.network
+  /// 和 http 客户端都要求绝对地址，这里统一补齐。
+  String _absoluteMediaUrl(String url) {
+    if (url.startsWith('http://') || url.startsWith('https://')) return url;
+    return '$baseUrl$url';
+  }
+
+  /// 素材库：内置表情 + 用户保存的表情 + 用户保存的图片。
+  Future<List<MediaItem>> listMedia() async {
+    final data = await _get('/media/library');
+    final raw = data is Map ? data['items'] : null;
+    if (raw is! List) return const [];
+    return raw.whereType<Map>().map((e) {
+      final item = MediaItem.fromJson(Map<String, dynamic>.from(e));
+      return MediaItem(
+        id: item.id,
+        kind: item.kind,
+        name: item.name,
+        url: _absoluteMediaUrl(item.url),
+        source: item.source,
+      );
+    }).toList();
+  }
+
+  /// 上传一张本地图片，保存为表情包或图片素材。
+  Future<MediaItem> uploadMedia({
+    required String kind,
+    required String name,
+    required String dataBase64,
+  }) async {
+    final data = await _post('/media/upload', body: {
+      'kind': kind,
+      'name': name,
+      'data_base64': dataBase64,
+    });
+    final item = MediaItem.fromJson(_asMap(data));
+    return MediaItem(
+      id: item.id,
+      kind: item.kind,
+      name: item.name,
+      url: _absoluteMediaUrl(item.url),
+      source: item.source,
+    );
+  }
+
+  /// 从素材库 URL 读取图片字节，用于把已保存的图片再次发给她看。
+  Future<Uint8List> downloadMedia(String url) async {
+    late http.Response resp;
+    try {
+      resp = await _client.get(Uri.parse(_absoluteMediaUrl(url))).timeout(_timeout);
+    } on TimeoutException {
+      throw ApiException(_timeoutHint);
+    } on SocketException catch (e) {
+      throw ApiException('无法连接素材库: $e');
+    }
+    if (resp.statusCode != 200) {
+      throw ApiException('素材读取失败 (${resp.statusCode})',
+          statusCode: resp.statusCode);
+    }
+    return resp.bodyBytes;
   }
 
   // ==================== 存档系统 ====================
@@ -236,17 +320,27 @@ class ApiClient {
     return _asMap(await _get('/save/list'));
   }
 
-  Future<Map<String, dynamic>> createSave({
-    required String saveName,
-    String? live2dModelPath,
-  }) async {
-    final body = <String, dynamic>{'save_name': saveName};
-    if (live2dModelPath != null) body['live2d_model_path'] = live2dModelPath;
-    return _asMap(await _post('/save/create', body: body));
+  /// 一键退出整个桌宠。后端会延迟结束 8010/8011 与桌宠进程，
+  /// 因此连接可能在响应前后被直接断开——任何异常都视为预期。
+  Future<void> quitPet() async {
+    try {
+      await _post('/system/quit').timeout(const Duration(seconds: 2));
+    } catch (_) {}
   }
+
+
 
   Future<Map<String, dynamic>> switchSave(String saveId) async {
     return _asMap(await _post('/save/switch', body: {'save_id': saveId}));
+  }
+
+  /// 改角色名：save_name 是后端提示词的唯一名字来源，保存后立即生效。
+  Future<Map<String, dynamic>> renameSave({
+    required String saveId,
+    required String saveName,
+  }) async {
+    return _asMap(await _post('/save/rename',
+        body: {'save_id': saveId, 'save_name': saveName}));
   }
 
   Future<Map<String, dynamic>> updateSavePersonality({
@@ -266,32 +360,13 @@ class ApiClient {
     return _asMap(await _post('/save/update_personality', body: body));
   }
 
-  /// 给存档重新绑定皮囊（Live2D 模型）。
-  Future<Map<String, dynamic>> updateSaveModel({
-    required String saveId,
-    required String live2dModelPath,
-  }) async {
-    return _asMap(await _post('/save/update_model', body: {
-      'save_id': saveId,
-      'live2d_model_path': live2dModelPath,
-    }));
-  }
 
   /// 删除存档（后端会级联清理 SQLite 与 Qdrant 中该存档的记忆）。
   Future<Map<String, dynamic>> deleteSave(String saveId) async {
     return _asMap(await _delete('/save/$saveId'));
   }
 
-  /// 刷新并获取后端真实可用的 Live2D 模型列表（已剔除幽灵模型）。
-  Future<Map<String, dynamic>> listModels() async {
-    return _asMap(await _get('/models/list'));
-  }
 
-  /// 按表情标签获取单个头像（含 base64 图片数据）。
-  Future<AvatarInfo> getAvatar(String emotionTag) async {
-    final data = await _get('/avatar/$emotionTag');
-    return AvatarInfo.fromJson(_asMap(data));
-  }
 
   /// 列出摘要记录。
   Future<List<SummaryItem>> listSummaries({String? sessionId}) async {

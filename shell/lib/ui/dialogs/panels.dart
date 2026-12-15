@@ -5,8 +5,6 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-import '../components/status_widgets.dart';
-
 class MemoryArchiveDialog extends StatefulWidget {
   final dynamic api;
   const MemoryArchiveDialog({this.api, super.key});
@@ -19,6 +17,7 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
   bool _loading = true;
   String? _error;
   List<dynamic> _items = [];
+  List<dynamic> _facts = [];
 
   @override
   void initState() {
@@ -38,10 +37,13 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
       return;
     }
     try {
-      final data = await api.memoryLedger();
+      final ledgerData = await api.memoryLedger();
+      final factsData = await api.memoryFacts(includeExpired: true);
       if (mounted) {
         setState(() {
-          _items = data['items'] as List? ?? [];
+          _items = ledgerData['items'] as List? ?? [];
+          _facts = factsData['items'] as List? ?? [];
+          _error = null;
           _loading = false;
         });
       }
@@ -55,6 +57,35 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
     }
   }
 
+  Future<void> _deleteFact(Map<String, dynamic> item) async {
+    final api = widget.api;
+    if (api == null) return;
+    final content = item['content']?.toString() ?? '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除这条记忆？'),
+        content: Text('“$content”\n\n删除后她不会再主动提起这条；操作会留审计记录。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('删除')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await api.deleteMemoryFact(
+        kind: item['kind']?.toString() ?? 'profile',
+        factId: item['fact_id']?.toString() ?? '',
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
   String _typeIcon(String type) {
     switch (type) {
       case 'user_history':
@@ -63,6 +94,8 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
         return '📖';
       case 'knowledge':
         return '📚';
+      case 'auto_extract':
+        return '💬';
       default:
         return '📄';
     }
@@ -76,6 +109,8 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
         return '小说设定';
       case 'knowledge':
         return '知识库';
+      case 'auto_extract':
+        return '对话记忆';
       default:
         return '记忆导入';
     }
@@ -93,7 +128,13 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
     for (final item in list) {
       final s = item.toString();
       String label;
-      if (s.startsWith('affinity')) {
+      if (s.startsWith('记忆：')) {
+        label = '📝 ${s.substring('记忆：'.length)}';
+      } else if (s.startsWith('画像：')) {
+        label = '👤 ${s.substring('画像：'.length)}';
+      } else if (s.startsWith('跳过 ')) {
+        label = '⏭ ${s.substring(3)}';
+      } else if (s.startsWith('affinity')) {
         label = '💗 改变了亲密度';
       } else if (s.startsWith('ocean_base')) {
         label = '🧬 重塑了性格';
@@ -109,6 +150,253 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
       if (!labels.contains(label)) labels.add(label);
     }
     return labels.isEmpty ? '没有留下明显影响' : labels.join(' · ');
+  }
+
+  String _factLabel(String kind, String type) {
+    if (kind == 'profile') {
+      switch (type) {
+        case 'identity':
+          return '身份';
+        case 'preference':
+          return '偏好';
+        case 'relationship':
+          return '关系';
+        case 'skill':
+          return '技能';
+      }
+    }
+    switch (type) {
+      case 'event':
+        return '事件';
+      case 'plan':
+        return '计划';
+      default:
+        return '记忆';
+    }
+  }
+
+  String _predicateLabel(String predicate) {
+    switch (predicate) {
+      case 'name':
+        return '称呼';
+      case 'age':
+        return '年龄';
+      case 'city':
+        return '城市';
+      case 'job':
+        return '职业';
+      case 'school':
+        return '学校';
+      case 'likes':
+        return '喜欢';
+      case 'dislikes':
+        return '不喜欢';
+      case 'style':
+        return '交流偏好';
+      case 'relationship':
+        return '关系';
+      case 'skill':
+        return '技能';
+      case 'event':
+        return '事件';
+      case 'plan':
+        return '计划';
+      default:
+        return predicate.isEmpty ? '一般事实' : predicate;
+    }
+  }
+
+  String _formatConfidence(dynamic raw) {
+    final value = (raw as num?)?.toDouble() ?? 0.0;
+    return '${(value * 100).round()}%';
+  }
+
+  Widget _sectionTitle(String title, int count) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 7, left: 2),
+      child: Row(children: [
+        Text(title,
+            style: const TextStyle(
+                fontSize: 13, fontWeight: FontWeight.bold)),
+        const SizedBox(width: 6),
+        Text('$count',
+            style: TextStyle(fontSize: 10.5, color: Colors.pink.shade300)),
+      ]),
+    );
+  }
+
+  Widget _buildFactCard(Map<String, dynamic> item) {
+    final kind = item['kind']?.toString() ?? 'profile';
+    final factType = item['fact_type']?.toString() ?? '';
+    final predicate = item['predicate']?.toString() ?? '';
+    final status = item['status']?.toString() ?? 'active';
+    final expired = status != 'active';
+    final quote = item['source_quote']?.toString() ?? '';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(11, 10, 4, 10),
+      decoration: BoxDecoration(
+        color: expired ? Colors.white24 : Colors.white60,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(
+            color: expired ? Colors.orange.shade100 : Colors.white38),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(expired ? '🕰️' : (kind == 'profile' ? '👤' : '📌'),
+              style: const TextStyle(fontSize: 20)),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item['content']?.toString() ?? '',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.35,
+                    fontWeight: FontWeight.w600,
+                    color: expired ? Colors.black45 : Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${_factLabel(kind, factType)} · ${_predicateLabel(predicate)}'
+                  ' · 置信 ${_formatConfidence(item['confidence'])}'
+                  ' · ${expired ? '已过期' : '有效'}',
+                  style: TextStyle(
+                      fontSize: 10,
+                      color: expired
+                          ? Colors.orange.shade400
+                          : Colors.purple.shade300),
+                ),
+                if (quote.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text('原话：“$quote”',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 9.5, color: Colors.black45, height: 1.3)),
+                ],
+                const SizedBox(height: 3),
+                Text(
+                  _formatTime((item['valid_from'] ??
+                          item['created_at'] ??
+                          '')
+                      .toString()),
+                  style:
+                      const TextStyle(fontSize: 9.5, color: Colors.black38),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: '删除这条记忆',
+            icon: const Icon(Icons.delete_outline, size: 16),
+            color: Colors.black38,
+            onPressed: () => _deleteFact(item),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLedgerCard(Map<String, dynamic> item) {
+    final type = item['import_type']?.toString() ?? '';
+    final fileName = (item['file_name']?.toString() ?? '').isEmpty
+        ? '未知文件'
+        : item['file_name'].toString();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white54,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white38),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_typeIcon(type), style: const TextStyle(fontSize: 22)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      fileName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(_typeLabel(type),
+                      style: TextStyle(
+                          fontSize: 10, color: Colors.purple.shade300)),
+                ]),
+                const SizedBox(height: 3),
+                Text(
+                  _formatTime(item['created_at']?.toString() ?? ''),
+                  style: const TextStyle(
+                      fontSize: 10.5, color: Colors.black45),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _impactText(item['impact_json']),
+                  style: TextStyle(
+                      fontSize: 10.5, color: Colors.pink.shade400),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildContent() {
+    if (_facts.isEmpty && _items.isEmpty) {
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('😭', style: TextStyle(fontSize: 42)),
+            SizedBox(height: 8),
+            Text('它还是一张白纸，快去喂它点故事吧～',
+                style: TextStyle(fontSize: 12, color: Colors.black45)),
+          ],
+        ),
+      );
+    }
+    final children = <Widget>[];
+    if (_facts.isNotEmpty) {
+      children.add(_sectionTitle('她记住的你', _facts.length));
+      for (final raw in _facts) {
+        if (raw is Map<String, dynamic>) {
+          children.add(_buildFactCard(raw));
+        }
+      }
+    }
+    if (_items.isNotEmpty) {
+      children.add(_sectionTitle('导入记录', _items.length));
+      for (final raw in _items) {
+        if (raw is Map<String, dynamic>) {
+          children.add(_buildLedgerCard(raw));
+        }
+      }
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+      children: children,
+    );
   }
 
   @override
@@ -145,6 +433,10 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
                             fontSize: 15, fontWeight: FontWeight.bold)),
                     const Spacer(),
                     IconButton(
+                        icon: const Icon(Icons.refresh, size: 18),
+                        tooltip: '刷新记忆',
+                        onPressed: _load),
+                    IconButton(
                         icon: const Icon(Icons.close, size: 18),
                         onPressed: () => Navigator.of(context).pop()),
                   ]),
@@ -155,105 +447,7 @@ class MemoryArchiveDialogState extends State<MemoryArchiveDialog> {
                       ? const Center(child: CircularProgressIndicator())
                       : _error != null
                           ? Center(child: Text('加载失败：$_error'))
-                          : _items.isEmpty
-                              ? const Center(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text('😭', style: TextStyle(fontSize: 42)),
-                                      SizedBox(height: 8),
-                                      Text('它还是一张白纸，快去喂它点故事吧～',
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              color: Colors.black45)),
-                                    ],
-                                  ),
-                                )
-                              : ListView.separated(
-                                  padding: const EdgeInsets.all(14),
-                                  itemCount: _items.length,
-                                  separatorBuilder: (_, _) =>
-                                      const SizedBox(height: 8),
-                                  itemBuilder: (_, i) {
-                                    final item =
-                                        _items[i] as Map<String, dynamic>;
-                                    final String type =
-                                        item['import_type']?.toString() ?? '';
-                                    final String fileName =
-                                        (item['file_name']?.toString() ?? '')
-                                                .isEmpty
-                                            ? '未知文件'
-                                            : item['file_name'].toString();
-                                    return Container(
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: Colors.white54,
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                            color: Colors.white38),
-                                      ),
-                                      child: Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(_typeIcon(type),
-                                              style: const TextStyle(
-                                                  fontSize: 22)),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Row(children: [
-                                                  Expanded(
-                                                    child: Text(
-                                                      fileName,
-                                                      maxLines: 1,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                      style: const TextStyle(
-                                                          fontSize: 13,
-                                                          fontWeight:
-                                                              FontWeight.w600),
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  Text(
-                                                    _typeLabel(type),
-                                                    style: TextStyle(
-                                                        fontSize: 10,
-                                                        color: Colors
-                                                            .purple.shade300),
-                                                  ),
-                                                ]),
-                                                const SizedBox(height: 3),
-                                                Text(
-                                                  _formatTime(item[
-                                                          'created_at']
-                                                          ?.toString() ??
-                                                      ''),
-                                                  style: const TextStyle(
-                                                      fontSize: 10.5,
-                                                      color: Colors.black45),
-                                                ),
-                                                const SizedBox(height: 4),
-                                                Text(
-                                                  _impactText(
-                                                      item['impact_json']),
-                                                  style: TextStyle(
-                                                      fontSize: 10.5,
-                                                      color:
-                                                          Colors.pink.shade400),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  },
-                                ),
+                          : _buildContent(),
                 ),
               ]),
             ),
@@ -458,15 +652,9 @@ class StatusPanelDialogState extends State<StatusPanelDialog> {
 
 class SaveManagerDialog extends StatefulWidget {
   final dynamic api;
-  final List<Map<String, String>> models;
-  final String activeModelPath;
-  final Future<void> Function(String path) onSwitchModel;
 
   const SaveManagerDialog({
     this.api,
-    this.models = const [],
-    this.activeModelPath = '',
-    required this.onSwitchModel,
     super.key,
   });
 
@@ -480,8 +668,6 @@ class SaveManagerDialogState extends State<SaveManagerDialog> {
   List<dynamic> _saves = [];
   String? _activeId;
   String? _activeSaveName;
-  String _currentModelPath = '';
-  late List<Map<String, String>> _models;
   double _openness = 0.5;
   double _conscientiousness = 0.5;
   double _extraversion = 0.5;
@@ -491,8 +677,6 @@ class SaveManagerDialogState extends State<SaveManagerDialog> {
   @override
   void initState() {
     super.initState();
-    _currentModelPath = widget.activeModelPath;
-    _models = List<Map<String, String>>.of(widget.models);
     _load();
   }
 
@@ -521,10 +705,6 @@ class SaveManagerDialogState extends State<SaveManagerDialog> {
       }
       if (active != null) {
         _activeSaveName = active['save_name'] as String?;
-        final modelPath = active['live2d_model_path'] as String?;
-        if (modelPath != null && modelPath.isNotEmpty) {
-          _currentModelPath = modelPath;
-        }
         final persona =
             (active['personality'] as Map<String, dynamic>?) ?? const {};
         _openness = (persona['openness'] as num?)?.toDouble() ?? 0.5;
@@ -552,99 +732,12 @@ class SaveManagerDialogState extends State<SaveManagerDialog> {
     }
   }
 
-  String _modelName(String path) {
-    if (path.isEmpty) return '（未绑定皮囊）';
-    for (final m in _models) {
-      if (m['path'] == path) return m['name'] ?? path;
-    }
-    return path.split('/').first;
-  }
-
-  /// 挑选皮囊：先从后端刷新一次模型列表（剔除幽灵模型），再选中即切换。
-  Future<void> _pickModel() async {
-    final api = widget.api;
-    if (api == null) return;
-    var models = _models;
-    try {
-      final data = await api.listModels();
-      final fresh = (data['models'] as List? ?? []).map((e) {
-        final m = e as Map<String, dynamic>;
-        return <String, String>{
-          'name': m['name'].toString(),
-          'path': m['path'].toString(),
-        };
-      }).toList();
-      if (fresh.isNotEmpty) models = fresh;
-    } catch (e) {
-      debugPrint('debug: 刷新模型列表失败: $e');
-    }
-    if (!mounted) return;
-    if (models.isEmpty) {
-      _showSnack('没有可用模型');
-      return;
-    }
-    final String? selected = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('🔄 切换模型'),
-        content: SizedBox(
-          width: 320,
-          height: 320,
-          child: ListView.builder(
-            itemCount: models.length,
-            itemBuilder: (_, i) {
-              final m = models[i];
-              final bool isActive = m['path'] == _currentModelPath;
-              return ListTile(
-                dense: true,
-                leading: Icon(
-                  isActive ? Icons.check_circle : Icons.radio_button_unchecked,
-                  size: 18,
-                  color: isActive ? Colors.pinkAccent : Colors.black26,
-                ),
-                title: Text(m['name'] ?? ''),
-                onTap: () => Navigator.of(ctx).pop(m['path']),
-              );
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || selected == null) return;
-    await widget.onSwitchModel(selected);
-    setState(() {
-      _models = models;
-      _currentModelPath = selected;
-    });
-    if (_activeId != null) {
-      try {
-        await api.updateSaveModel(
-            saveId: _activeId!, live2dModelPath: selected);
-      } catch (e) {
-        if (mounted) _showSnack('皮囊已切换，但存档绑定失败：$e');
-      }
-    }
-    if (mounted) _showSnack('🎭 已切换皮囊');
-  }
 
   Future<void> _switchSave(String saveId) async {
     final api = widget.api;
     if (api == null) return;
     try {
       final data = await api.switchSave(saveId);
-      final String? modelPath =
-          (data['save'] as Map<String, dynamic>?)?['live2d_model_path']
-              as String?;
-      if (modelPath != null && modelPath.isNotEmpty) {
-        _currentModelPath = modelPath;
-        await widget.onSwitchModel(modelPath);
-      }
       await _load();
       final warning = data['warning'] as String?;
       if (mounted) {
@@ -706,12 +799,51 @@ class SaveManagerDialogState extends State<SaveManagerDialog> {
     if (!mounted || name == null || name.isEmpty) return;
     try {
       final data = await api.createSave(
-          saveName: name, live2dModelPath: _currentModelPath);
+          saveName: name);
       final warning = data['warning'] as String?;
       await _load();
       if (mounted) _showSnack(warning ?? '✨ 新存档已创建');
     } catch (e) {
       if (mounted) _showSnack('创建失败：$e');
+    }
+  }
+
+  /// 给当前存档改名：save_name 是角色自称的唯一来源，改完下一条消息即生效。
+  Future<void> _promptRename() async {
+    final api = widget.api;
+    if (api == null || _activeId == null) return;
+    final controller = TextEditingController(text: _activeSaveName ?? '');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('✏️ 改个名字'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 20,
+          decoration: const InputDecoration(hintText: '她会用这个名字自称'),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || name == null || name.trim().isEmpty) return;
+    try {
+      await api.renameSave(saveId: _activeId!, saveName: name.trim());
+      await _load();
+      if (mounted) _showSnack('名字已改为「${name.trim()}」');
+    } catch (e) {
+      if (mounted) _showSnack('改名失败：$e');
     }
   }
 
@@ -926,33 +1058,7 @@ class SaveManagerDialogState extends State<SaveManagerDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // --- 上半部：当前皮囊 ---
-          const Text('🎭 当前皮囊',
-              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-          const SizedBox(height: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-                color: Colors.white54, borderRadius: BorderRadius.circular(12)),
-            child: Row(children: [
-              const Icon(Icons.accessibility_new,
-                  size: 18, color: Colors.pinkAccent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  _modelName(_currentModelPath),
-                  style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w600),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              FilledButton.tonal(
-                onPressed: _pickModel,
-                child: const Text('切换模型'),
-              ),
-            ]),
-          ),
-          const SizedBox(height: 14),
+
 
           // --- 下半部：当前灵魂（OCEAN 滑块）---
           Row(children: [
@@ -966,6 +1072,15 @@ class SaveManagerDialogState extends State<SaveManagerDialog> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (_activeId != null)
+              IconButton(
+                onPressed: _promptRename,
+                tooltip: '改名',
+                icon: const Icon(Icons.edit_outlined, size: 15),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+              ),
           ]),
           const SizedBox(height: 2),
           // 固定高度的灵魂区：无激活存档时不渲染滑块，避免无约束撑爆布局
@@ -1176,269 +1291,6 @@ class PersonalityTweakDialogState extends State<PersonalityTweakDialog> {
                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600))),
       ]),
     );
-  }
-}
-
-// ================================================================
-// 以下保留旧的 PanelDialog（角色面板 / 用户画像双栏版），未被本次重构删除。
-// 状态面板入口改用 StatusPanelDialog；角色管理用 SaveManagerDialog。
-// ================================================================
-
-// ---------------- 📊 角色面板 Dialog（旧版，保留供内部调用） ----------------
-
-class PanelDialog extends StatefulWidget {
-  final dynamic api;
-  const PanelDialog({required this.api, super.key});
-
-  @override
-  State<PanelDialog> createState() => PanelDialogState();
-}
-
-class PanelDialogState extends State<PanelDialog> {
-  bool _loading = true;
-  String? _error;
-  Map<String, dynamic>? _panel;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final data = await widget.api!.fetchPanel();
-      if (mounted) {
-        setState(() {
-          _panel = data;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.toString();
-          _loading = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-      child: Container(
-        color: Colors.black.withValues(alpha: 0.2),
-        child: Center(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(24),
-            child: Container(
-              width: 560,
-              height: 420,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Colors.pink.shade100.withValues(alpha: 0.92),
-                    Colors.purple.shade100.withValues(alpha: 0.92),
-                    Colors.blue.shade100.withValues(alpha: 0.88),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.6), width: 1.2),
-                boxShadow: const [
-                  BoxShadow(color: Colors.black12, blurRadius: 20),
-                ],
-              ),
-              child: Column(
-                children: [
-                  _buildHeader(),
-                  Expanded(
-                    child: _loading
-                        ? const Center(child: CircularProgressIndicator())
-                        : _error != null
-                            ? Center(child: Text('加载失败：$_error'))
-                            : _buildBody(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeader() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 16, 12, 8),
-      child: Row(
-        children: [
-          const Text('📊 角色面板',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const Spacer(),
-          IconButton(
-            icon: const Icon(Icons.close, size: 18),
-            onPressed: () => Navigator.of(context).pop(),
-            splashRadius: 18,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBody() {
-    final panel = _panel!;
-    final role = panel['role'] as Map<String, dynamic>;
-    final user = panel['user'] as Map<String, dynamic>;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(child: _buildRoleSide(role)),
-          const SizedBox(width: 16),
-          Expanded(child: _buildUserSide(user)),
-        ],
-      ),
-    );
-  }
-
-  // --- 左边：角色状态 ---
-
-  Widget _buildRoleSide(Map<String, dynamic> role) {
-    final ocean = Map<String, double>.from(role['ocean'] as Map);
-    final pad = Map<String, double>.from(role['pad'] as Map);
-    final needs = Map<String, double>.from(role['needs'] as Map);
-    final affinity = role['affinity'] as double;
-
-    const oceanLabels = {
-      'openness': '开放性',
-      'conscientiousness': '尽责性',
-      'extraversion': '外向性',
-      'agreeableness': '宜人性',
-      'neuroticism': '神经质',
-    };
-
-    return ListView(
-      children: [
-        // 标题
-        const SectionTitle('🐱 她的状态'),
-        const SizedBox(height: 6),
-
-        // affinity 圆形进度
-        AffinityRing(affinity: affinity),
-        const SizedBox(height: 10),
-
-        // PAD 三角
-        PadBar(label: '愉悦 P', value: pad['P']!, posColor: Colors.pinkAccent),
-        PadBar(label: '唤醒 A', value: pad['A']!, posColor: Colors.orangeAccent),
-        PadBar(label: '支配 D', value: pad['D']!, posColor: Colors.purpleAccent),
-        const SizedBox(height: 10),
-
-        // needs
-        Row(children: [
-          Expanded(
-            child: MiniGauge(
-              label: '⚡ 精力',
-              value: needs['energy']! / 100.0,
-              color: Colors.amber,
-              text: needs['energy']!.toStringAsFixed(1),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: MiniGauge(
-              label: '🧩 社交',
-              value: needs['social']!.clamp(0.0, 1.0),
-              color: Colors.teal,
-              text: needs['social']!.toStringAsFixed(2),
-            ),
-          ),
-        ]),
-        const SizedBox(height: 12),
-
-        // OCEAN 5 维
-        const Text('🧠 人格基线',
-            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-        const SizedBox(height: 4),
-        for (final key in ocean.keys)
-          OceanBar(
-            label: oceanLabels[key] ?? key,
-            value: ocean[key]!,
-          ),
-      ],
-    );
-  }
-
-  // --- 右边：用户画像 ---
-
-  Widget _buildUserSide(Map<String, dynamic> user) {
-    final anchors = (user['anchors'] as List<dynamic>?) ?? [];
-    return ListView(
-      children: [
-        const SectionTitle('💫 关于你'),
-        const SizedBox(height: 8),
-        if (anchors.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white24,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Text('暂无记忆，导入聊天记录后会出现 📝',
-                style: TextStyle(fontSize: 12, color: Colors.black54)),
-          )
-        else
-          ...anchors.map((a) {
-            final anchor = a as Map<String, dynamic>;
-            final text = anchor['text'] as String? ?? '';
-            final imp = (anchor['importance'] as num?)?.toDouble() ?? 0.5;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      margin: const EdgeInsets.only(top: 6),
-                      decoration: BoxDecoration(
-                        color: _importanceColor(imp),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(text,
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.black87),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-      ],
-    );
-  }
-
-  Color _importanceColor(double imp) {
-    if (imp >= 0.8) return Colors.redAccent;
-    if (imp >= 0.6) return Colors.orangeAccent;
-    return Colors.grey;
   }
 }
 

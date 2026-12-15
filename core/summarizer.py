@@ -15,6 +15,8 @@ _SUMMARY_PROMPT = (
     "请输出 3-8 条独立短句，每条一行，不加编号，不加任何前缀。\n"
     "只保留值得长期记住的用户偏好、事实、边界、约定。\n"
     "丢弃寒暄和一次性信息。不确定的信息不要写。\n"
+    "涉及名字时，只记录用户最终给助手起的名字；"
+    "不要记录模型资源名、素材名这类技术细节。\n"
     "如果没有任何值得记住的内容，输出空。"
 )
 
@@ -118,6 +120,9 @@ async def summarize_date(target_date: str | None = None) -> dict:
         try:
             raw = await _llm_summarize_async(text)
             lines = [ln.strip() for ln in raw.splitlines() if ln.strip()][:8]
+            # 模型资源名不属于角色记忆，哪怕模型写了也不落库
+            _meta = ("模型自带", "模型资源", "底层模型", "素材名", "资源名")
+            lines = [ln for ln in lines if not any(m in ln for m in _meta)]
             if not lines:
                 raise ValueError("LLM 返回为空")
         except Exception as e:

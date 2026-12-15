@@ -35,6 +35,13 @@ class DeleteRequest(BaseModel):
     reason: str = ""
 
 
+class FactDeleteRequest(BaseModel):
+    kind: str
+    fact_id: str
+    confirm: bool = False
+    reason: str = ""
+
+
 @router.get("/memory/status")
 def memory_import_status():
     """前端进度条轮询：当前是否正在后台导入记忆。"""
@@ -46,6 +53,33 @@ def memory_import_status():
         "brain_state": db.get_app_state("agent_brain_state", BRAIN_IDLE),
         "hint": db.get_app_state("agent_brain_hint", "") or "",
     }
+
+
+def _ledger_impact(changes) -> list:
+    """把不同来源的 changes_json 压成前端可读的字符串列表。
+
+    导入流水线写的是字符串列表；自动抽取写的是 {written, skipped, ...} 字典。
+    这里统一成列表，避免前端把自动记忆显示成“没有留下明显影响”。
+    """
+    if isinstance(changes, list):
+        return changes
+    if not isinstance(changes, dict):
+        return []
+    out: list[str] = []
+    for item in changes.get("written") or []:
+        if isinstance(item, dict):
+            kind = "画像" if item.get("profile_fact_id") else "记忆"
+            content = (item.get("content") or "").strip()
+            if content:
+                out.append(f"{kind}：{content}")
+    for item in changes.get("skipped") or []:
+        if isinstance(item, dict):
+            reason = item.get("reason") or "重复"
+            content = (item.get("content") or "").strip()
+            out.append(f"跳过 {reason}：{content}" if content else f"跳过 {reason}")
+    if changes.get("facts_seen") == 0:
+        out.append("本轮没有新的长期事实")
+    return out
 
 
 @router.get("/memory/ledger")
@@ -63,9 +97,84 @@ def memory_import_ledger(limit: int = 100):
             "import_type": row.get("import_type") or "",
             "origin_tag": row.get("origin_tag") or "",
             "created_at": row.get("create_time") or "",
-            "impact_json": impact,
+            "impact_json": _ledger_impact(impact),
         })
     return {"items": items}
+
+
+def _fact_status(row: dict) -> str:
+    status = (row.get("status") or "").strip().lower()
+    if status:
+        return status
+    return "active" if row.get("is_valid") else "expired"
+
+
+def _fact_item(kind: str, row: dict) -> dict:
+    source = (row.get("source") or "").strip()
+    if kind == "profile":
+        fact_id = row.get("fact_id") or ""
+        fact_type = source.split(":", 1)[1] if ":" in source else "identity"
+    else:
+        fact_id = row.get("memory_id") or ""
+        fact_type = row.get("fact_type") or "episode"
+    return {
+        "kind": kind,
+        "fact_id": fact_id,
+        "fact_type": fact_type,
+        "predicate": row.get("predicate") or "",
+        "content": row.get("content") or "",
+        "confidence": float(row.get("confidence") or 0.0),
+        "status": _fact_status(row),
+        "is_valid": bool(row.get("is_valid")),
+        "valid_from": row.get("valid_from") or row.get("create_time") or "",
+        "valid_to": row.get("valid_to") or "",
+        "superseded_by": row.get("superseded_by") or "",
+        "source_message_id": row.get("source_message_id") or "",
+        "source_quote": row.get("source_quote") or "",
+        "created_at": row.get("create_time") or "",
+    }
+
+
+@router.get("/memory/facts")
+def memory_facts(include_expired: bool = False, limit: int = 200):
+    """她记住的你：只返回自动抽取的画像事实与事件/计划事实。
+
+    默认只显示有效事实；include_expired=true 时同时返回被新事实替代的旧事实，
+    用于面板展示“她以前以为你……”。导入的 377 条旧记忆不在这里刷屏。
+    """
+    limit = max(1, min(limit, 500))
+    memories = [_fact_item("memory", r)
+                for r in db.list_auto_memories(include_invalid=True, limit=limit)]
+    profiles = [_fact_item("profile", r)
+                for r in db.list_profile_facts(
+                    include_invalid=True, limit=limit,
+                    source_prefix="auto_extract")]
+    all_items = memories + profiles
+    active = [i for i in all_items if i["status"] == "active"]
+    expired = [i for i in all_items if i["status"] != "active"]
+    items = all_items if include_expired else active
+    items.sort(key=lambda i: (i["valid_from"], i["created_at"]), reverse=True)
+    return {
+        "items": items[:limit],
+        "counts": {"active": len(active), "expired": len(expired)},
+    }
+
+
+@router.post("/memory/facts/delete")
+def memory_fact_delete(req: FactDeleteRequest):
+    """删除一条自动事实；硬删除，写 audit_log。"""
+    if req.kind not in ("memory", "profile"):
+        raise HTTPException(400, "kind 仅支持 memory / profile")
+    try:
+        if req.kind == "memory":
+            result = db.delete_memory(req.fact_id, confirm=req.confirm,
+                                      reason=req.reason)
+        else:
+            result = db.delete_profile_fact(req.fact_id, confirm=req.confirm,
+                                            reason=req.reason)
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e))
+    return {"kind": req.kind, **result}
 
 
 @router.post("/memory/import")

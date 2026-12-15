@@ -209,7 +209,27 @@ def init_db() -> None:
 
         add_column_if_missing("memories", "pad_p", "REAL DEFAULT 0.0")
         add_column_if_missing("memories", "pad_a", "REAL DEFAULT 0.0")
+        # 记忆溯源与语义字段（兼容旧库；旧数据保留 episode/active）
+        add_column_if_missing("memories", "fact_type", "TEXT DEFAULT 'episode'")
+        add_column_if_missing("memories", "predicate", "TEXT DEFAULT ''")
+        add_column_if_missing("memories", "source_message_id", "TEXT")
+        add_column_if_missing("memories", "source_quote", "TEXT DEFAULT ''")
+        add_column_if_missing("memories", "confidence", "REAL DEFAULT 0.0")
+        add_column_if_missing("memories", "valid_from", "TEXT")
+        add_column_if_missing("memories", "valid_to", "TEXT")
+        add_column_if_missing("memories", "superseded_by", "TEXT")
+        add_column_if_missing("memories", "status", "TEXT DEFAULT 'active'")
+        add_column_if_missing("memories", "extractor_version", "TEXT DEFAULT ''")
+        # 画像事实同样要能指回原消息；单值槽位用 predicate + status 做更新
+        add_column_if_missing("user_profile", "predicate", "TEXT DEFAULT ''")
+        add_column_if_missing("user_profile", "source_message_id", "TEXT")
+        add_column_if_missing("user_profile", "source_quote", "TEXT DEFAULT ''")
+        add_column_if_missing("user_profile", "valid_from", "TEXT")
+        add_column_if_missing("user_profile", "valid_to", "TEXT")
+        add_column_if_missing("user_profile", "superseded_by", "TEXT")
+        add_column_if_missing("user_profile", "status", "TEXT DEFAULT 'active'")
         add_column_if_missing("memory_ledger", "file_name", "TEXT NOT NULL DEFAULT ''")
+        # 2D 皮囊遗留列：2026-12-15 起 Python 不再读写，为避免 SQLite 删列迁移而保留。
         add_column_if_missing("saves", "live2d_model_path", "TEXT")
         add_column_if_missing("messages", "is_archived", "INTEGER NOT NULL DEFAULT 0")
         add_column_if_missing("agent_state", "last_policy", "TEXT DEFAULT '{}'")
@@ -228,6 +248,13 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_ledger_import_type
                 ON memory_ledger(import_type, create_time DESC);
 
+            CREATE INDEX IF NOT EXISTS idx_memories_source_message
+                ON memories(source_message_id);
+            CREATE INDEX IF NOT EXISTS idx_memories_status
+                ON memories(status, is_valid);
+            CREATE INDEX IF NOT EXISTS idx_profile_predicate
+                ON user_profile(predicate, status, is_valid);
+
             CREATE TABLE IF NOT EXISTS agent_relationship (
                 id           INTEGER PRIMARY KEY CHECK (id = 1),
                 affinity     REAL NOT NULL DEFAULT 0.5,
@@ -238,7 +265,8 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS saves (
                 save_id             TEXT PRIMARY KEY,
                 save_name           TEXT NOT NULL,
-                live2d_model_path   TEXT,
+                model_name          TEXT NOT NULL DEFAULT '',
+                live2d_model_path   TEXT, -- 2D 皮囊遗留列，已废弃，保留不删
                 personality_json    TEXT,
                 pad_json            TEXT,
                 is_active           INTEGER NOT NULL DEFAULT 0,
@@ -252,8 +280,20 @@ def init_db() -> None:
                 config_json  TEXT NOT NULL,
                 create_time  TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS vrm_custom_motions (
+                motion_id    TEXT PRIMARY KEY,
+                name         TEXT NOT NULL,
+                recipe_json  TEXT NOT NULL,
+                source       TEXT NOT NULL DEFAULT 'text',
+                description  TEXT NOT NULL DEFAULT '',
+                create_time  TEXT NOT NULL,
+                update_time  TEXT NOT NULL
+            );
             """
         )
+        # 旧库补列：新建库已在上面的 CREATE TABLE 里带 model_name
+        add_column_if_missing("saves", "model_name", "TEXT NOT NULL DEFAULT ''")
 
         now = _now()
         conn.execute("INSERT OR IGNORE INTO agent_personality (id) VALUES (1)")
@@ -350,19 +390,56 @@ def deactivate_identity_node(node_id: str) -> None:
 
 # ---------- 用户画像 CRUD ----------
 
-def add_profile_fact(content: str, source: str, scope: str = "global", confidence: float = 0.5) -> str:
+def add_profile_fact(content: str, source: str, scope: str = "global", confidence: float = 0.5,
+                     source_message_id: str | None = None, source_quote: str = "",
+                     predicate: str = "") -> str:
     fact_id = f"fact_{uuid.uuid4().hex[:12]}"
+    now = _now()
     conn = get_conn()
     try:
         conn.execute(
-            "INSERT INTO user_profile (fact_id, content, confidence, source, scope)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (fact_id, content, confidence, source, scope),
+            "INSERT INTO user_profile (fact_id, content, confidence, source, scope,"
+            " predicate, source_message_id, source_quote, valid_from, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (fact_id, content, confidence, source, scope, predicate,
+             source_message_id, source_quote, now, "active"),
         )
         conn.commit()
     finally:
         conn.close()
     return fact_id
+
+
+def list_profile_facts(include_invalid: bool = False, limit: int = 500,
+                       source_prefix: str | None = None) -> list[dict]:
+    """列出画像事实；面板/冲突决策用，默认只返回有效事实。"""
+    where, params = [], []
+    if not include_invalid:
+        where.append("is_valid = 1")
+    if source_prefix:
+        where.append("source LIKE ?")
+        params.append(f"{source_prefix}%")
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM user_profile {clause}"
+            " ORDER BY COALESCE(valid_from, '') DESC, rowid DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_profile_fact(fact_id: str) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT * FROM user_profile WHERE fact_id = ?", (fact_id,)).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
 
 
 def get_profile_relevant(scope: str = "global", limit: int = 5) -> list[dict]:
@@ -382,10 +459,15 @@ def get_profile_relevant(scope: str = "global", limit: int = 5) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def invalidate_profile_fact(fact_id: str) -> None:
+def invalidate_profile_fact(fact_id: str, superseded_by: str | None = None) -> None:
     conn = get_conn()
     try:
-        conn.execute("UPDATE user_profile SET is_valid = 0, version = version + 1 WHERE fact_id = ?", (fact_id,))
+        conn.execute(
+            "UPDATE user_profile SET is_valid = 0, status = 'expired',"
+            " valid_to = ?, superseded_by = ?, version = version + 1"
+            " WHERE fact_id = ?",
+            (_now(), superseded_by, fact_id),
+        )
         conn.commit()
     finally:
         conn.close()
@@ -473,16 +555,19 @@ def list_sessions(status: str = "active", limit: int = 20) -> list[dict]:
 
 # ----- 记忆 -----
 
-def add_memory(content: str, session_id: str | None = None, tag: str = "", source: str = "user_explicit", weight: float = 1.0, pad_p: float = 0.0, pad_a: float = 0.0) -> str:
+def add_memory(content: str, session_id: str | None = None, tag: str = "", source: str = "user_explicit", weight: float = 1.0, pad_p: float = 0.0, pad_a: float = 0.0, embedding: bytes | None = None,
+               fact_type: str = "episode", source_message_id: str | None = None,
+               source_quote: str = "", confidence: float = 0.0,
+               extractor_version: str = "", predicate: str = "") -> str:
     memory_id = f"mem_{uuid.uuid4().hex[:12]}"
     now = _now()
     conn = get_conn()
     try:
         with conn:
             conn.execute(
-                "INSERT INTO memories (memory_id, content, create_time, last_access_time, weight, tag, session_id, source, pad_p, pad_a)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (memory_id, content, now, now, weight, tag, session_id, source, pad_p, pad_a),
+                "INSERT INTO memories (memory_id, content, embedding, create_time, last_access_time, weight, tag, session_id, source, pad_p, pad_a, fact_type, predicate, source_message_id, source_quote, confidence, valid_from, status, extractor_version)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (memory_id, content, embedding, now, now, weight, tag, session_id, source, pad_p, pad_a, fact_type, predicate, source_message_id, source_quote, confidence, now, "active", extractor_version),
             )
     finally:
         conn.close()
@@ -551,7 +636,8 @@ def set_memory_embedding(memory_id: str, embedding_bytes: bytes) -> None:
 
 _MESSAGE_ROLES = {"user", "assistant", "system_summary"}
 
-def add_message(session_id: str, role: str, content: str, refs: list | None = None) -> str:
+def add_message(session_id: str, role: str, content: str,
+                refs: dict | list | None = None) -> str:
     if role not in _MESSAGE_ROLES:
         raise ValueError(f"非法 role: {role}，只允许 {sorted(_MESSAGE_ROLES)}")
     message_id = f"msg_{uuid.uuid4().hex[:12]}"
@@ -565,6 +651,23 @@ def add_message(session_id: str, role: str, content: str, refs: list | None = No
     finally:
         conn.close()
     return message_id
+
+
+def list_auto_memories(include_invalid: bool = False, limit: int = 500) -> list[dict]:
+    """自动抽取的事件/计划事实；面板只展示这些，避免导入记忆刷屏。"""
+    where = ["source = 'auto_extract'"]
+    if not include_invalid:
+        where.append("is_valid = 1")
+    clause = " AND ".join(where)
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM memories WHERE {clause} ORDER BY create_time DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
 
 
 def list_messages(session_id: str, limit: int = 200, order: str = "asc", include_archived: bool = True) -> list[dict]:
@@ -605,6 +708,32 @@ def archive_messages(message_ids: list[str]) -> int:
         return cur.rowcount
     finally:
         conn.close()
+
+
+def add_memory_ledger(import_type: str, origin_tag: str, changes: dict,
+                      file_name: str = "", save_id: str | None = None) -> str:
+    """写一条记忆变更台账，供“这条记忆从哪来、改了什么”回溯。
+
+    与 memories 表分开：memories 存最终事实，ledger 存一次写入动作的批次结果
+    （写了什么、跳过了什么、命中哪些冲突），不进入模型提示词。
+    """
+    ledger_id = f"led_{uuid.uuid4().hex[:12]}"
+    now = _now()
+    conn = get_conn()
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO memory_ledger"
+                " (ledger_id, import_type, origin_tag, changes_json,"
+                "  file_name, save_id, create_time)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ledger_id, import_type, origin_tag,
+                 json.dumps(_jsonable(changes), ensure_ascii=False),
+                 file_name or "", save_id, now),
+            )
+    finally:
+        conn.close()
+    return ledger_id
 
 
 def list_memory_ledger(limit: int = 100) -> list[dict]:
@@ -714,6 +843,21 @@ def list_audit(target_type: str | None = None, limit: int = 50) -> list[dict]:
 
 # ---------- 删除 ----------
 
+def expire_memory(memory_id: str, superseded_by: str | None = None) -> None:
+    """软失效一条记忆：保留内容与历史，只把状态改为 expired。"""
+    conn = get_conn()
+    try:
+        conn.execute(
+            "UPDATE memories SET is_valid = 0, status = 'expired',"
+            " valid_to = ?, superseded_by = ?, version = version + 1"
+            " WHERE memory_id = ?",
+            (_now(), superseded_by, memory_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def delete_memory(memory_id: str, confirm: bool = False, reason: str = "") -> dict:
     if confirm is not True: raise ValueError("删除需显式授权 confirm=True")
     # 读快照 → 写审计 → 删除：同一写事务内完成，避免并发下快照与删除不一致
@@ -742,53 +886,6 @@ def delete_profile_fact(fact_id: str, confirm: bool = False, reason: str = "") -
                              before_snapshot=dict(row), conn=conn)
         conn.execute("DELETE FROM user_profile WHERE fact_id = ?", (fact_id,))
     return {"deleted": True, "audit_id": audit_id}
-
-
-# ---------- 形象素材 ----------
-
-def add_avatar(emotion_tag: str, image_path: str, source_image_id: str = "") -> str:
-    avatar_id = f"avt_{uuid.uuid4().hex[:12]}"
-    # 先查当前最大版本再插入：读改写必须在同一写事务里，否则并发会出现版本号重复
-    with write_transaction() as conn:
-        row = conn.execute(
-            "SELECT MAX(version) AS v FROM avatars WHERE emotion_tag = ?",
-            (emotion_tag,)).fetchone()
-        version = (row["v"] or 0) + 1
-        conn.execute(
-            "INSERT INTO avatars (avatar_id, emotion_tag, image_path, source_image_id, version, is_active) VALUES (?, ?, ?, ?, ?, 1)",
-            (avatar_id, emotion_tag, image_path, source_image_id, version),
-        )
-    return avatar_id
-
-
-def get_avatar_by_emotion(emotion_tag: str) -> dict | None:
-    conn = get_conn()
-    try:
-        row = conn.execute(
-            "SELECT * FROM avatars WHERE emotion_tag = ? AND is_active = 1 ORDER BY version DESC LIMIT 1",
-            (emotion_tag,),
-        ).fetchone()
-    finally:
-        conn.close()
-    return dict(row) if row is not None else None
-
-
-def list_avatars() -> list[dict]:
-    conn = get_conn()
-    try:
-        rows = conn.execute("SELECT * FROM avatars ORDER BY emotion_tag, version").fetchall()
-    finally:
-        conn.close()
-    return [dict(r) for r in rows]
-
-
-def deactivate_avatar(avatar_id: str) -> None:
-    conn = get_conn()
-    try:
-        with conn:
-            conn.execute("UPDATE avatars SET is_active = 0 WHERE avatar_id = ?", (avatar_id,))
-    finally:
-        conn.close()
 
 
 # ---------- 待办 ----------
@@ -904,7 +1001,7 @@ def search_user_memories(limit: int = 5) -> list[dict]:
 def list_saves() -> list[dict]:
     conn = get_conn()
     try:
-        rows = conn.execute("SELECT save_id, save_name, live2d_model_path, personality_json, pad_json, is_active, create_time, last_update FROM saves ORDER BY is_active DESC, create_time DESC").fetchall()
+        rows = conn.execute("SELECT save_id, save_name, model_name, personality_json, pad_json, is_active, create_time, last_update FROM saves ORDER BY is_active DESC, create_time DESC").fetchall()
     finally:
         conn.close()
     result = []
@@ -925,13 +1022,14 @@ def get_active_save() -> dict | None:
         conn.close()
     if not row: return None
     result = dict(row)
+    result.pop("live2d_model_path", None)  # 2D 皮囊遗留字段，不对外返回
     result["personality"] = json.loads(result.pop("personality_json") or "null")
     result["pad"] = json.loads(result.pop("pad_json") or "null")
     result["is_active"] = True
     return result
 
 
-def create_save(save_name: str, live2d_model_path: str | None = None) -> dict:
+def create_save(save_name: str, model_name: str = "") -> dict:
     persona = get_personality() or {}
     state = get_agent_state() or {}
     save_id = f"save_{uuid.uuid4().hex[:10]}"
@@ -940,22 +1038,21 @@ def create_save(save_name: str, live2d_model_path: str | None = None) -> dict:
     with write_transaction() as conn:
         conn.execute("UPDATE saves SET is_active = 0 WHERE is_active = 1")
         conn.execute(
-            "INSERT INTO saves (save_id, save_name, live2d_model_path, personality_json, pad_json, is_active, create_time, last_update) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-            (save_id, save_name, live2d_model_path, json.dumps(persona, ensure_ascii=False), json.dumps({k: state.get(k, 0.0) for k in ("pad_p", "pad_a", "pad_d")}, ensure_ascii=False), now, now),
+            "INSERT INTO saves (save_id, save_name, model_name, personality_json, pad_json, is_active, create_time, last_update) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (save_id, save_name, model_name, json.dumps(persona, ensure_ascii=False), json.dumps({k: state.get(k, 0.0) for k in ("pad_p", "pad_a", "pad_d")}, ensure_ascii=False), now, now),
         )
     set_app_state("active_save_id", save_id)
-    return {"save_id": save_id, "save_name": save_name, "live2d_model_path": live2d_model_path, "is_active": True}
+    return {"save_id": save_id, "save_name": save_name,
+            "model_name": model_name, "is_active": True}
 
 
-def switch_save(save_id: str, live2d_model_path: str | None = None) -> dict:
+def switch_save(save_id: str) -> dict:
     # 读目标存档 → 切激活 → 回写人格/PAD：整体读改写，必须锁在同一写事务里
     with write_transaction() as conn:
         target = conn.execute("SELECT * FROM saves WHERE save_id = ?", (save_id,)).fetchone()
         if not target: raise ValueError(f"存档不存在: {save_id}")
         conn.execute("UPDATE saves SET is_active = 0 WHERE is_active = 1")
         conn.execute("UPDATE saves SET is_active = 1, last_update = ? WHERE save_id = ?", (_now(), save_id))
-        if live2d_model_path:
-            conn.execute("UPDATE saves SET live2d_model_path = ? WHERE save_id = ?", (live2d_model_path, save_id))
         persona = json.loads(target["personality_json"] or "null")
         if persona:
             ocean_fields = {k: max(0.0, min(1.0, float(v))) for k, v in persona.items() if k in _PERSONALITY_FIELDS}
@@ -969,12 +1066,20 @@ def switch_save(save_id: str, live2d_model_path: str | None = None) -> dict:
                 conn.execute(f"UPDATE agent_state SET {sets}, last_update_time = ? WHERE id = 1", (*pad.values(), _now()))
     set_app_state("active_save_id", save_id)
     active = get_active_save()
-    return active or {"save_id": save_id, "save_name": target["save_name"], "live2d_model_path": live2d_model_path, "is_active": True}
+    return active or {"save_id": save_id, "save_name": target["save_name"], "is_active": True}
 
 
-def update_save_model(save_id: str, live2d_model_path: str) -> bool:
+def update_save_name(save_id: str, save_name: str) -> bool:
+    """改名：save_name 是角色自称的唯一真相源。
+
+    只更新存档行；提示词每次请求都重新读取存档名，
+    因此改名在下一条消息立即生效，无需重启后端。
+    """
     with write_transaction() as conn:
-        cur = conn.execute("UPDATE saves SET live2d_model_path = ?, last_update = ? WHERE save_id = ?", (live2d_model_path, _now(), save_id))
+        cur = conn.execute(
+            "UPDATE saves SET save_name = ?, last_update = ? WHERE save_id = ?",
+            (save_name, _now(), save_id),
+        )
         return cur.rowcount > 0
 
 
@@ -1055,7 +1160,93 @@ def delete_custom_motion(motion_id: str) -> bool:
         cur = conn.execute("DELETE FROM custom_motions WHERE motion_id = ?", (motion_id,))
         conn.commit()
         return cur.rowcount > 0
-    finally: conn.close()
+    finally:
+        conn.close()
+
+
+# ---------- 3D VRM 文字动作库 ----------
+
+def save_vrm_motion(motion_id: str, name: str, recipe: dict,
+                    source: str = "text", description: str = "") -> bool:
+    """保存一条 3D VRM 动作 recipe。
+
+    与 Live2D 的 custom_motions 分表，避免两种完全不同的图纸结构互相污染。
+    """
+    if not motion_id or not isinstance(recipe, dict) or not recipe.get("tracks"):
+        return False
+    conn = get_conn()
+    try:
+        now = _now()
+        conn.execute(
+            "INSERT INTO vrm_custom_motions "
+            "(motion_id, name, recipe_json, source, description, create_time, update_time) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(motion_id) DO UPDATE SET "
+            "name = excluded.name, recipe_json = excluded.recipe_json, "
+            "source = excluded.source, description = excluded.description, "
+            "update_time = excluded.update_time",
+            (motion_id, name or motion_id,
+             json.dumps(recipe, ensure_ascii=False),
+             source or "text", description or "", now, now),
+        )
+        conn.commit()
+        return True
+    except sqlite3.Error as e:
+        print(f"[db] 保存 3D 动作失败: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def list_vrm_motions() -> list[dict]:
+    """列出所有已保存的 3D 动作。"""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT motion_id, name, recipe_json, source, description, "
+            "create_time, update_time FROM vrm_custom_motions "
+            "ORDER BY create_time ASC"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    result = []
+    for row in rows:
+        try:
+            recipe = json.loads(row["recipe_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(recipe, dict):
+            result.append({
+                "motion_id": row["motion_id"],
+                "name": row["name"],
+                "recipe": recipe,
+                "source": row["source"],
+                "description": row["description"],
+                "create_time": row["create_time"],
+                "update_time": row["update_time"],
+            })
+    return result
+
+
+def get_vrm_motion(motion_id: str) -> dict | None:
+    for item in list_vrm_motions():
+        if item["motion_id"] == motion_id:
+            return item
+    return None
+
+
+def delete_vrm_motion(motion_id: str) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            "DELETE FROM vrm_custom_motions WHERE motion_id = ?", (motion_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
 
 
 # ---------- 异步封装 ----------

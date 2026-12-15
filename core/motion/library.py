@@ -13,6 +13,14 @@ _NAME_TO_ID = {
     "害羞": "shy",
     "打招呼": "greet",
     "问好": "greet",
+    "下蹲": "squat",
+    "蹲下": "squat",
+    "高抬腿": "high_knee",
+    "抬腿": "high_knee",
+    "弯腰": "bow",
+    "鞠躬": "bow",
+    "转身": "spin",
+    "转个身": "spin",
 }
 
 
@@ -170,6 +178,17 @@ def build_library():
     lib["bow"] = ParamPrimitive("bow", 1.8, priority=10, tracks=[
         ParamTrack("ParamBodyAngleX", [Keyframe(0.0, 0.0), Keyframe(0.4, 20.0), Keyframe(1.1, 20.0), Keyframe(1.6, 6.0), Keyframe(1.8, 0.0)], "add"),
     ])
+    # 下蹲：Live2D 半身没有腿部骨骼，用身体下沉 + 前倾 + 头部补一点；
+    # 3D 主实现由 pet_char 的 squat 动作负责，这里只保证语义链路能合成。
+    lib["squat"] = ParamPrimitive("squat", 1.6, priority=10, tracks=[
+        ParamTrack("ParamBodyAngleX", [Keyframe(0.0, 0.0), Keyframe(0.35, 8.0), Keyframe(1.1, 8.0), Keyframe(1.6, 0.0)], "add"),
+        ParamTrack("ParamAngleX", [Keyframe(0.0, 0.0), Keyframe(0.35, -6.0), Keyframe(1.1, -6.0), Keyframe(1.6, 0.0)], "add"),
+    ])
+    # 高抬腿：半身回退通道用身体侧倾 + 头部摆动示意；3D 由 high_knee 负责。
+    lib["high_knee"] = ParamPrimitive("high_knee", 1.4, priority=10, tracks=[
+        ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, 6.0), Keyframe(0.8, -6.0), Keyframe(1.4, 0.0)], "add"),
+        ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, -5.0), Keyframe(0.8, 5.0), Keyframe(1.4, 0.0)], "add"),
+    ])
     # 飞吻：眨眼 + 歪头 + 撅嘴
     lib["blow_kiss"] = CompositePrimitive("blow_kiss", [
         ChildLink(lib["p_blink"]),
@@ -211,6 +230,45 @@ def build_library():
         ChildLink(ParamPrimitive("p_dance_head", 2.0, priority=8, tracks=[
             ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, 14.0), Keyframe(0.6, -14.0), Keyframe(0.9, 14.0), Keyframe(1.2, -10.0), Keyframe(2.0, 0.0)], "add"),
         ])),
+    ])
+    # ============ Phase B 滑稽动作（3D 是主实现；这里保留 Live2D 回滚通道） ============
+    # 困惑：左右歪头 + 身体轻微摇摆，做出“听不懂”的摊手感
+    lib["confused"] = ParamPrimitive("confused", 2.2, priority=10, tracks=[
+        ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.25, 16.0), Keyframe(0.55, -12.0), Keyframe(1.4, 8.0), Keyframe(2.2, 0.0)], "add"),
+        ParamTrack("ParamAngleY", [Keyframe(0.0, 0.0), Keyframe(0.4, 6.0), Keyframe(1.4, -4.0), Keyframe(2.2, 0.0)], "add"),
+        ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.5, 5.0), Keyframe(2.2, 0.0)], "add"),
+    ])
+    # 受惊：整个人后仰、眼睛睁大
+    lib["startle"] = ParamPrimitive("startle", 1.5, priority=12, tracks=[
+        ParamTrack("ParamBodyAngleX", [Keyframe(0.0, 0.0), Keyframe(0.12, -14.0), Keyframe(0.4, -10.0), Keyframe(1.0, -6.0), Keyframe(1.5, 0.0)], "add"),
+        ParamTrack("ParamAngleX", [Keyframe(0.0, 0.0), Keyframe(0.12, -12.0), Keyframe(0.4, -8.0), Keyframe(1.5, 0.0)], "add"),
+        ParamTrack("ParamEyeLOpen", [Keyframe(0.0, 1.0), Keyframe(0.12, 1.0), Keyframe(1.2, 1.0)], "override"),
+        ParamTrack("ParamEyeROpen", [Keyframe(0.0, 1.0), Keyframe(0.12, 1.0), Keyframe(1.2, 1.0)], "override"),
+    ])
+    # 假装晕倒：身体歪向一侧再回正
+    lib["faint"] = ParamPrimitive("faint", 2.4, priority=8, tracks=[
+        ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.4, 18.0), Keyframe(1.2, 22.0), Keyframe(2.0, 10.0), Keyframe(2.4, 0.0)], "add"),
+        ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.5, 18.0), Keyframe(1.2, 26.0), Keyframe(2.4, 0.0)], "add"),
+        ParamTrack("ParamBodyAngleX", [Keyframe(0.0, 0.0), Keyframe(0.5, 6.0), Keyframe(1.4, 8.0), Keyframe(2.4, 0.0)], "add"),
+        ParamTrack("ParamEyeLOpen", [Keyframe(0.0, 1.0), Keyframe(0.5, 0.5), Keyframe(1.4, 0.45), Keyframe(2.2, 1.0)], "override"),
+        ParamTrack("ParamEyeROpen", [Keyframe(0.0, 1.0), Keyframe(0.5, 0.5), Keyframe(1.4, 0.45), Keyframe(2.2, 1.0)], "override"),
+    ])
+    # 跺脚：身体左右快速晃 + 头部配合
+    lib["stomp"] = ParamPrimitive("stomp", 1.5, priority=12, tracks=[
+        ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.15, -8.0), Keyframe(0.3, 8.0), Keyframe(0.45, -6.0), Keyframe(0.6, 6.0), Keyframe(0.9, -4.0), Keyframe(1.5, 0.0)], "add"),
+        ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.15, -10.0), Keyframe(0.3, 10.0), Keyframe(0.9, -6.0), Keyframe(1.5, 0.0)], "add"),
+    ])
+    # 猫爪扑：身体前倾 + 双臂前置的替代语言（Live2D 半身没有手臂通道）
+    lib["pounce"] = ParamPrimitive("pounce", 1.3, priority=12, tracks=[
+        ParamTrack("ParamBodyAngleX", [Keyframe(0.0, 0.0), Keyframe(0.2, 10.0), Keyframe(0.5, 14.0), Keyframe(0.8, 8.0), Keyframe(1.3, 0.0)], "add"),
+        ParamTrack("ParamAngleX", [Keyframe(0.0, 0.0), Keyframe(0.2, -12.0), Keyframe(0.5, -18.0), Keyframe(1.3, 0.0)], "add"),
+        ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, 6.0), Keyframe(0.7, -6.0), Keyframe(1.3, 0.0)], "add"),
+    ])
+    # 晕乎乎：头部画圈 + 身体跟着晃
+    lib["dizzy"] = ParamPrimitive("dizzy", 2.2, priority=12, tracks=[
+        ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, 12.0), Keyframe(0.6, -12.0), Keyframe(0.9, 12.0), Keyframe(1.2, -12.0), Keyframe(1.5, 12.0), Keyframe(1.8, -8.0), Keyframe(2.2, 0.0)], "add"),
+        ParamTrack("ParamAngleY", [Keyframe(0.0, 0.0), Keyframe(0.3, -8.0), Keyframe(0.6, 8.0), Keyframe(0.9, -8.0), Keyframe(1.2, 8.0), Keyframe(1.5, -8.0), Keyframe(1.8, 6.0), Keyframe(2.2, 0.0)], "add"),
+        ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.4, 8.0), Keyframe(1.6, -8.0), Keyframe(2.2, 0.0)], "add"),
     ])
     # 自学习动作：把数据库里保存过的图纸一并注册进库
     _load_custom_motions(lib)

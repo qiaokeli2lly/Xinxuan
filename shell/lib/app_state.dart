@@ -3,11 +3,14 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
 import 'api_client.dart';
+import 'core/character_bridge.dart';
+import 'models.dart';
 import 'session_store.dart';
 
 /// 单条聊天消息。
@@ -19,25 +22,51 @@ class ChatMessage {
   /// 流式第一帧到达后会被替换为真实回复的第一句。
   final bool isThinking;
 
+  /// 用户随消息附带的本地图片路径（聊天里显示缩略图）。
+  final String? imagePath;
+
+  /// 已经保存到后端素材库的图片/表情 URL。
+  final String? mediaUrl;
+
+  /// sticker / image；为空表示普通文字消息。
+  final String? mediaKind;
+
+  /// 素材显示名，例如“偷偷看着你”。
+  final String? mediaName;
+
   const ChatMessage({
     required this.text,
     required this.isUser,
     this.isThinking = false,
+    this.imagePath,
+    this.mediaUrl,
+    this.mediaKind,
+    this.mediaName,
   });
 }
 
 class AppState extends ChangeNotifier {
   final ApiClient api;
   final SessionStore store;
+  final PetCharBridge petChar;
 
-  AppState({ApiClient? api, SessionStore? store})
-      : api = api ?? ApiClient(),
-        store = store ?? SessionStore();
+  AppState({
+    ApiClient? api,
+    SessionStore? store,
+    PetCharBridge? petChar,
+  })  : api = api ?? ApiClient(),
+        store = store ?? SessionStore(),
+        petChar = petChar ?? PetCharBridge();
 
   String? _sessionId;
   String _currentEmotion = 'calm';
   bool _clickThrough = false;
   final List<ChatMessage> _messages = [];
+  final List<MediaItem> _stickerLibrary = [];
+  final List<MediaItem> _imageLibrary = [];
+
+  /// 角色名：唯一来源是后端存档名（/state/panel 的 role.name）。
+  String _roleName = '她';
 
   /// 后端心理引擎算出的精确 PAD，UI 用它做数学区间表情映射。
   double _padP = 0.0;
@@ -46,8 +75,6 @@ class AppState extends ChangeNotifier {
   /// 句间随机停顿用（1.0~1.5 秒）。
   final Random _random = Random();
 
-  /// 表情 base64 缓存：emotionTag -> base64 字符串。
-  final Map<String, String> _emotionCache = {};
 
   /// 主动消息轮询
   Timer? _pollTimer;
@@ -64,16 +91,11 @@ class AppState extends ChangeNotifier {
   /// 回复流式追加的会话代次：用户每发一次新消息就自增，用于中断旧的追加。
   int _replyGeneration = 0;
 
-  /// 每追加一句回复时触发的动作回调（由 UI 注入，用于联动 Live2D）。
+  /// 每追加一句回复时触发的回调（由 UI 注入）。
   void Function()? onReplyChunk;
-
-  /// 收到后端动作时间轴时的回调（由 UI 注入，转发给 Live2DController）。
-  void Function(Map<String, dynamic> timeline)? onActionTimeline;
 
   /// 待确认保存的自定义动作（动作播完后弹出确认框）。
   Map<String, dynamic>? _pendingCustomAction;
-  Timer? _customPromptTimer;
-  bool _disposed = false;
 
   Map<String, dynamic>? get pendingCustomAction => _pendingCustomAction;
 
@@ -106,36 +128,43 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 动作播放结束后再等 2 秒，弹出「要存进记忆吗」确认。
-  void _scheduleCustomPrompt(Map<String, dynamic> timeline) {
-    _customPromptTimer?.cancel();
-    final duration = (timeline['duration'] as num?)?.toDouble() ?? 1.5;
-    final delayMs = (duration * 1000).round() + 2000;
-    _customPromptTimer = Timer(Duration(milliseconds: delayMs), () {
-      if (_disposed) return;
-      _pendingCustomAction = {
-        'name': timeline['custom_name'] ?? '这个动作',
-        'id': timeline['motion_id'] ?? '',
-        'config': timeline['custom_config'] ?? <String, dynamic>{},
-      };
-      notifyListeners();
-    });
+
+  /// 防止 3D 窗未启动时每次动作都重复提醒。
+  bool _actionBridgeWarned = false;
+
+  /// 只把语义动作交给独立 3D 角色窗。
+  Future<void> _dispatchActionTimeline(Map<String, dynamic> timeline) async {
+    final actionId =
+        (timeline['action_id'] ?? timeline['motion_id'] ?? '').toString();
+
+    if (actionId.isEmpty) {
+      debugPrint('[action] 3D 模式收到无 action_id 的时间轴，已忽略');
+      return;
+    }
+    final accepted = await petChar.playAction(actionId);
+    if (accepted) {
+      _actionBridgeWarned = false;
+      return;
+    }
+    debugPrint('[action] 3D 角色窗未接收动作: $actionId');
+    if (!_actionBridgeWarned) {
+      _actionBridgeWarned = true;
+      addSystemNotice('【系统】3D 角色窗未连接，动作没有播放。');
+    }
   }
 
   String? get sessionId => _sessionId;
+  String get roleName => _roleName;
   String get currentEmotion => _currentEmotion;
   double get padP => _padP;
   double get padA => _padA;
   bool get clickThrough => _clickThrough;
   List<ChatMessage> get messages => List.unmodifiable(_messages);
+  List<MediaItem> get stickerLibrary => List.unmodifiable(_stickerLibrary);
+  List<MediaItem> get imageLibrary => List.unmodifiable(_imageLibrary);
   int get proactiveTick => _proactiveTick;
   String? get lastProactiveText => _lastProactiveText;
 
-  /// 当前表情的 base64 数据（可能为 null，表示尚未加载）。
-  String? get currentAvatarBase64 => _emotionCache[_currentEmotion];
-
-  /// 兼容旧命名。
-  String? get currentEmotionBase64 => currentAvatarBase64;
 
   /// 初始化：苏醒日志 + 加载本地状态 + 预取表情。
   ///
@@ -158,31 +187,37 @@ class AppState extends ChangeNotifier {
     // ---------- 苏醒第二步：尝试 ping 后端 ----------
     bool backendOk = false;
     try {
-      // 用 /state 当 ping：轻量，能返回就说明后端活了
-      final _ = await api.fetchPanel();
+      // 用 /state/panel 当 ping：轻量，能返回就说明后端活了；
+      // 同时取回当前存档名，UI 里的“她”统一用这个名字。
+      final panel = await api.fetchPanel();
+      final role = panel['role'];
+      if (role is Map && role['name'] is String) {
+        final n = (role['name'] as String).trim();
+        if (n.isNotEmpty) _roleName = n;
+      }
       backendOk = true;
     } catch (e) {
       debugPrint('debug: 后端 ping 失败（将以离线模式继续）: $e');
     }
 
     if (backendOk) {
-      _messages.add(const ChatMessage(
-        text: '【系统】正在加载薇薇安的心智与记忆库...',
+      _messages.add(ChatMessage(
+        text: '【系统】正在加载$_roleName的心智与记忆库...',
         isUser: false,
       ));
       notifyListeners();
+      unawaited(loadMediaLibrary());
     }
 
     _currentEmotion = 'calm';
-    // 表情预取 + 启动轮询都不阻塞苏醒日志，并发跑
-    unawaited(_prefetchEmotion('calm'));
+    // 启动轮询不阻塞苏醒日志
     _startProactivePolling();
 
     // ---------- 苏醒第三步 ----------
     await Future.delayed(const Duration(milliseconds: 300));
     _messages.add(ChatMessage(
       text: backendOk
-          ? '【系统】加载完成，薇薇安已苏醒！'
+          ? '【系统】加载完成，$_roleName已苏醒！'
           : '【系统】后端暂未就绪，先离线陪你吧～',
       isUser: false,
     ));
@@ -214,7 +249,8 @@ class AppState extends ChangeNotifier {
       if (_isBackendOffline) {
         _isBackendOffline = false;
         _startProactivePolling(reschedule: true);
-        addSystemNotice('【系统】后端已重新连接，薇薇安回来了～');
+        unawaited(loadMediaLibrary());
+        addSystemNotice('【系统】后端已重新连接，$_roleName回来了～');
       }
       if (!msg.hasMessage || msg.reply.trim().isEmpty) return;
       final generation = _replyGeneration;
@@ -225,8 +261,10 @@ class AppState extends ChangeNotifier {
       _currentEmotion = emotion;
       _padP = msg.padP;
       _padA = msg.padA;
-      await _prefetchEmotion(emotion);
       notifyListeners();
+      if (msg.action.isNotEmpty) {
+        unawaited(_dispatchActionTimeline({'action_id': msg.action}));
+      }
       await _streamSentences(msg.reply, generation);
     } catch (e) {
       // 连接被拒 / Socket 错误：切换离线状态，静默重连
@@ -253,29 +291,67 @@ class AppState extends ChangeNotifier {
   ///
   /// 彻底移除 SSE：后端接口如果是 404 或协议不匹配，走降级更麻烦，
   /// 直接用最稳的 POST /chat 拿完整 reply，前端逐句渲染一样有打字机效果。
-  Future<void> sendMessage(String text) async {
-    if (text.trim().isEmpty) return;
+  Future<void> sendMessage(
+    String text, {
+    String? imagePath,
+    String? imageBase64Override,
+    ChatMessage? displayMessage,
+    String? backendText,
+  }) async {
+    final trimmed = text.trim();
+    final sendText = (backendText ?? trimmed).trim();
+    if (trimmed.isEmpty &&
+        imagePath == null &&
+        imageBase64Override == null &&
+        displayMessage == null) {
+      return;
+    }
 
     final int generation = ++_replyGeneration;
 
+    // 图片：读成 base64 交给后端识图；读失败就走纯文字。
+    String? imageBase64 = imageBase64Override;
+    if (imageBase64 == null && imagePath != null) {
+      try {
+        final bytes = await File(imagePath).readAsBytes();
+        imageBase64 = base64Encode(bytes);
+      } catch (e) {
+        debugPrint('[image] 读取图片失败: $e');
+        imageBase64 = null;
+      }
+    }
+
     // --- 点击即反馈：立刻插入用户消息 + thinking 占位符 ---
-    _messages.add(ChatMessage(text: text, isUser: true));
+    _messages.add(displayMessage ??
+        ChatMessage(
+          text: trimmed,
+          isUser: true,
+          imagePath: imagePath,
+        ));
     final int thinkingIndex = _messages.length;
-    _messages.add(const ChatMessage(
-      text: '正在思考...',
+    _messages.add(ChatMessage(
+      text: (imagePath != null || imageBase64 != null)
+          ? '正在看看这张图...'
+          : '正在思考...',
       isUser: false,
       isThinking: true,
     ));
     notifyListeners();
 
     try {
-      final resp = await api.chat(text, sessionId: _sessionId);
+      final resp = await api.chat(
+        sendText,
+        sessionId: _sessionId,
+        characterBackend: '3d',
+        imageBase64: imageBase64,
+      );
 
       // 请求成功：如果之前是离线状态，恢复
       if (_isBackendOffline) {
         _isBackendOffline = false;
         _startProactivePolling(reschedule: true);
-        addSystemNotice('【系统】后端已重新连接，薇薇安回来了～');
+        unawaited(loadMediaLibrary());
+        addSystemNotice('【系统】后端已重新连接，$_roleName回来了～');
       }
 
       _sessionId = resp.sessionId;
@@ -283,22 +359,26 @@ class AppState extends ChangeNotifier {
 
       final emotion = resp.emotion.isNotEmpty
           ? resp.emotion
-          : _emotionForText(text);
+          : _emotionForText(sendText);
       _currentEmotion = emotion;
       _padP = resp.padP;
       _padA = resp.padA;
-      unawaited(_prefetchEmotion(emotion));
 
       // 动作时间轴：立刻播放，和下面的打字机互不干扰
       final timeline = resp.actionTimeline;
       // ignore: avoid_print
       print('[前端收到 action_timeline]: $timeline');
       if (timeline != null && timeline.isNotEmpty) {
-        onActionTimeline?.call(timeline);
-        // 后端自动固化的动作不再询问；仅旧版现场动作才提示"要记住吗"
-        if (timeline['is_custom'] == true && timeline['auto_saved'] != true) {
-          _scheduleCustomPrompt(timeline);
-        }
+        // 语义动作 ID 走本地 8011；3D 不在线只提示，不回退 2D。
+        unawaited(_dispatchActionTimeline(timeline));
+      }
+
+      // 音乐指令：交给 3D 角色窗播放/停止。
+      if (resp.music == 'play') {
+        unawaited(petChar.playMusic(
+            track: resp.musicTrack.isEmpty ? null : resp.musicTrack));
+      } else if (resp.music == 'stop') {
+        unawaited(petChar.stopMusic());
       }
 
       // 删除 thinking 占位符，然后逐句追加真实回复
@@ -349,7 +429,7 @@ class AppState extends ChangeNotifier {
       if (generation != _replyGeneration) return;
       _messages.add(ChatMessage(text: sentences[i], isUser: false));
       notifyListeners();
-      // 每加一句触发一次 Live2D 随机微动作（由 UI 注入）。
+      // 每加一句触发一次 UI 回调（打字机节奏）。
       onReplyChunk?.call();
       if (i != sentences.length - 1) {
         final delayMs = 1000 + _random.nextInt(500);
@@ -367,6 +447,105 @@ class AppState extends ChangeNotifier {
   /// 追加一条本地系统提示（不经过后端，例如拖拽上传的即时反馈）。
   void addSystemNotice(String text) {
     _messages.add(ChatMessage(text: text, isUser: false));
+    notifyListeners();
+  }
+
+  /// 拖入一张图片：先存入素材库，再走识图聊天。
+  Future<void> sendImage(String path) async {
+    final uploaded = await uploadLocalMedia(path, kind: 'image');
+    final fileName = path.split(RegExp(r'[\\/]')).last;
+    await sendMessage(
+      '',
+      imagePath: path,
+      displayMessage: ChatMessage(
+        text: '',
+        isUser: true,
+        imagePath: path,
+        mediaUrl: uploaded?.url,
+        mediaKind: 'image',
+        mediaName: uploaded?.name ?? fileName,
+      ),
+    );
+  }
+
+  /// 发送一个表情包：表情本身已经存在素材库，不需要再上传。
+  Future<void> sendSticker(MediaItem item) async {
+    await sendMessage(
+      '',
+      displayMessage: ChatMessage(
+        text: '',
+        isUser: true,
+        mediaUrl: item.url,
+        mediaKind: 'sticker',
+        mediaName: item.name,
+      ),
+      backendText: '（用户发来一个表情包：${item.name}）',
+    );
+  }
+
+  /// 发送素材库里已经保存的图片。
+  Future<void> sendSavedImage(MediaItem item) async {
+    try {
+      final bytes = await api.downloadMedia(item.url);
+      await sendMessage(
+        '',
+        imageBase64Override: base64Encode(bytes),
+        displayMessage: ChatMessage(
+          text: '',
+          isUser: true,
+          mediaUrl: item.url,
+          mediaKind: 'image',
+          mediaName: item.name,
+        ),
+      );
+    } catch (e) {
+      addSystemNotice('【系统】这张图片没能发出去：$e');
+    }
+  }
+
+  /// 读取后端素材库：内置表情、用户保存的表情、用户保存的图片。
+  Future<void> loadMediaLibrary() async {
+    try {
+      final items = await api.listMedia();
+      _stickerLibrary
+        ..clear()
+        ..addAll(items.where((e) => e.kind == 'sticker'));
+      _imageLibrary
+        ..clear()
+        ..addAll(items.where((e) => e.kind == 'image'));
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[media] 素材库加载失败: $e');
+    }
+  }
+
+  /// 把本地图片上传到素材库；kind=sticker 时保存为表情包。
+  Future<MediaItem?> uploadLocalMedia(
+    String path, {
+    required String kind,
+    String? name,
+  }) async {
+    try {
+      final bytes = await File(path).readAsBytes();
+      final fileName = path.split(RegExp(r'[\\/]')).last;
+      final item = await api.uploadMedia(
+        kind: kind,
+        name: name ?? fileName,
+        dataBase64: base64Encode(bytes),
+      );
+      _addMediaItem(item);
+      return item;
+    } catch (e) {
+      debugPrint('[media] 保存素材失败: $e');
+      addSystemNotice('【系统】这张${kind == 'sticker' ? '表情包' : '图片'}没存进素材库：$e');
+      return null;
+    }
+  }
+
+  void _addMediaItem(MediaItem item) {
+    final target = item.kind == 'sticker' ? _stickerLibrary : _imageLibrary;
+    target.removeWhere((e) => e.id == item.id || e.url == item.url);
+    target.insert(0, item);
     notifyListeners();
   }
 
@@ -400,7 +579,7 @@ class AppState extends ChangeNotifier {
     String? initialHint,
   }) async {
     addSystemNotice(initialHint ??
-        '【系统提示】薇薇安正在努力阅读你的历史记录，她现在可能有点晕...');
+        '【系统提示】$_roleName正在努力阅读你的历史记录，她现在可能有点晕...');
     try {
       final result = await api.importMemory(
           type: type, content: content, mode: mode, importType: importType);
@@ -425,7 +604,6 @@ class AppState extends ChangeNotifier {
   /// 切换表情（供 UI 主动切换）。
   Future<void> setEmotion(String emotionTag) async {
     _currentEmotion = emotionTag;
-    await _prefetchEmotion(emotionTag);
     notifyListeners();
   }
 
@@ -443,41 +621,9 @@ class AppState extends ChangeNotifier {
     return keys.any((k) => text.contains(k));
   }
 
-  /// 预取指定表情并缓存 base64。
-  ///
-  /// 404、空数据或解析失败一律缓存空字符串，UI 层显示占位图，绝不抛异常。
-  Future<void> _prefetchEmotion(String emotionTag) async {
-    if (_emotionCache.containsKey(emotionTag)) return;
-    String b64 = '';
-    try {
-      final info = await api.getAvatar(emotionTag);
-      b64 = info.imageBase64.trim();
-      if (b64.isEmpty) {
-        debugPrint('debug: 表情 $emotionTag 返回的 image_base64 为空');
-      }
-    } catch (e) {
-      // 404 或网络异常：记录日志，缓存空串交给 UI 占位图兜底。
-      debugPrint('debug: 预取表情 $emotionTag 失败: $e');
-    }
-    _emotionCache[emotionTag] = b64;
-  }
-
-  /// 把当前表情的 base64 解码为字节，供 Image.memory 使用。
-  Uint8List? decodeCurrentEmotion() {
-    final b64 = currentEmotionBase64;
-    if (b64 == null || b64.isEmpty) return null;
-    try {
-      return base64Decode(b64);
-    } catch (_) {
-      return null;
-    }
-  }
-
   @override
   void dispose() {
-    _disposed = true;
     _pollTimer?.cancel();
-    _customPromptTimer?.cancel();
     super.dispose();
   }
 }

@@ -35,6 +35,12 @@ _SOCIAL_GROWTH_PER_HOUR = 2.0
 # 被正向回应的社交缓解量
 _PRAISE_SOCIAL_RELIEF = 10.0
 
+# 主动消息节奏（分钟）：用户安静 8 分钟后开始想说话，两次主动至少隔 35 分钟
+PROACTIVE_MIN_IDLE_MIN = 8.0
+PROACTIVE_COOLDOWN_MIN = 35.0
+# 0 点到 7 点不主动打扰
+QUIET_HOURS_END = 7
+
 # 关键词 → OCC 标签
 _OCC_KEYWORDS = (
     ("anger", ("滚", "生气", "气死", "气炸", "愤怒", "恨你", "闭嘴")),
@@ -211,24 +217,47 @@ def get_state_summary_text() -> str:
     )
 
 
-def compute_speak_desire(last_user_time_str: str, current_time: datetime | None = None, current_state: dict | None = None, personality: dict | None = None) -> tuple[bool, str]:
+def compute_speak_desire(last_user_time_str: str, current_time: datetime | None = None, current_state: dict | None = None, personality: dict | None = None, last_proactive_time_str: str | None = None) -> tuple[bool, str]:
+    """主动说话的欲望打分。
+
+    规则（可解释、可测试，不靠玄学）：
+    - 用户刚说过话（< 8 分钟）不打扰；
+    - 上次主动开口后 35 分钟内不再开口（冷却）；
+    - 凌晨 0–7 点安静；
+    - 之后随“多久没说话”线性升温，再叠加社交需求和外向性。
+    """
     now = current_time or datetime.now()
     state = current_state if current_state is not None else db.get_agent_state()
     p = personality if personality is not None else db.get_personality()
     if not state: return (False, "silent")
-    
+
     minutes = _minutes_between(last_user_time_str, now)
-    presence = math.exp(-minutes / 60.0) if minutes is not None else 0.0
+    if minutes is None:
+        minutes = 24 * 60.0  # 没有历史：当作很久没说话
+
+    last_pro = _minutes_between(last_proactive_time_str, now) \
+        if last_proactive_time_str else None
+    if last_pro is not None and last_pro < PROACTIVE_COOLDOWN_MIN:
+        return (False, "cooldown")
+
+    if minutes < PROACTIVE_MIN_IDLE_MIN:
+        return (False, "user_active")
+
+    if 0 <= now.hour < QUIET_HOURS_END:
+        return (False, "quiet_hours")
+
     need_social = float(state.get("need_social") or 0.0)
     extraversion = float(p.get("extraversion", 0.5))
-    
-    w1 = 0.01 * (1.0 + extraversion)
-    w2 = 0.4
-    desire = w1 * need_social + w2 * (1.0 - presence)
-    desire_score = 1.0 / (1.0 + math.exp(-desire))
 
-    if desire_score > 0.72: return (True, "speak")
-    if desire_score > 0.35: return (False, "think")
+    # 空闲 8 分钟起算，30 分钟左右拉满
+    ramp = min(1.0, max(0.0, (minutes - PROACTIVE_MIN_IDLE_MIN) / 22.0))
+    need_term = min(1.0, need_social / 60.0) * 0.15
+    score = 0.38 + 0.42 * ramp + need_term + 0.10 * extraversion
+
+    if score >= 0.68:
+        return (True, "speak")
+    if score >= 0.45:
+        return (False, "think")
     return (False, "silent")
 
 

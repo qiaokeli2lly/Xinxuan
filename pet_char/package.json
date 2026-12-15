@@ -1,0 +1,21 @@
+{
+  "name": "xinxuan-pet-char",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Xinxuan 3D VRM character window",
+  "main": "main.js",
+  "scripts": {
+    "build": "esbuild renderer/app.js --bundle --format=esm --outfile=renderer/bundle.js --target=chrome130",
+    "start": "npm run build && electron .",
+    "pack": "npm run build && node scripts/pack-portable.js",
+    "dist": "npm run pack"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "electron": "45.6.2",
+    "esbuild": "0.28.2"
+  }
+}

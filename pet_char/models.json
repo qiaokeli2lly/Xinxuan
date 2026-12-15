@@ -1,0 +1,5 @@
+{
+  "model": "../assets/vrm/redgirl.vrm",
+  "targetHeight": 1.55,
+  "profile": "profiles/redgirl.json"
+}

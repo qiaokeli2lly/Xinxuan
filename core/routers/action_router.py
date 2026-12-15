@@ -11,11 +11,11 @@ from pydantic import BaseModel
 
 try:
     from .. import db
-    from ..services import action_service
+    from ..services import action_service, vrm_action_service
     from ..motion.library import custom_motion_id
 except ImportError:  # 允许在 core 目录下以脚本方式直接运行
     import db
-    from services import action_service
+    from services import action_service, vrm_action_service
     from motion.library import custom_motion_id
 
 router = APIRouter()
@@ -50,6 +50,24 @@ async def save_custom_motion(req: SaveCustomMotionRequest):
 async def list_custom_motions():
     """列出已保存的自定义动作（调试/前端展示用）。"""
     return {"items": db.list_custom_motions()}
+
+
+@router.get("/action/vrm_custom_list")
+async def list_vrm_custom_motions():
+    """3D 角色窗启动时拉取已保存的 VRM 动作。"""
+    return {"items": db.list_vrm_motions()}
+
+
+@router.delete("/action/vrm/{motion_id}")
+async def delete_vrm_custom_motion(motion_id: str):
+    """删除一条 3D 动作，并通知角色窗从内存移除。"""
+    ok = db.delete_vrm_motion(motion_id)
+    if ok:
+        try:
+            await vrm_action_service.remove_recipe(motion_id)
+        except Exception as e:
+            print(f"[vrm-action] 删除后通知 3D 失败: {e}")
+    return {"ok": ok, "motion_id": motion_id}
 
 
 @router.delete("/action/custom/{motion_id}")

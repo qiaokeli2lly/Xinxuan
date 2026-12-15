@@ -37,6 +37,8 @@ VALID_ACTIONS = [
     "nod", "shake_head", "shy", "wave", "dance", "greet",
     "smile", "sad", "blink", "blow_heart", "bow", "blow_kiss",
     "raise_hand", "hug", "salute", "spin",
+    "squat", "high_knee",
+    "confused", "startle", "faint", "stomp", "pounce", "dizzy",
 ]
 
 # 与 VALID_ACTIONS 严格一一对应（motion/test_inspector.py 会双向断言）
@@ -52,9 +54,17 @@ ACTION_TO_PARAMS = {
     "blink": ["eye_open"],
     "blow_heart": ["blush", "arm_raise_l", "arm_raise_r"],
     "bow": ["head_pitch", "body_roll"],
+    "squat": ["leg_move_l", "leg_move_r", "head_pitch"],
+    "high_knee": ["leg_move_r", "body_roll", "head_roll"],
     "blow_kiss": ["head_roll", "mouth_smile", "eye_open"],
     "raise_hand": ["arm_raise_r", "head_pitch"],
     "hug": ["body_roll", "blush"],
     "salute": ["head_pitch", "arm_raise_r"],
     "spin": ["body_roll", "head_yaw"],
+    "confused": ["head_yaw", "head_roll", "arm_raise_l", "arm_raise_r"],
+    "startle": ["eye_open", "head_pitch", "arm_raise_l", "arm_raise_r"],
+    "faint": ["body_roll", "head_roll", "eye_open", "leg_move_l", "leg_move_r"],
+    "stomp": ["leg_move_r", "body_roll", "head_roll", "arm_raise_l", "arm_raise_r"],
+    "pounce": ["arm_raise_l", "arm_raise_r", "head_pitch", "body_roll"],
+    "dizzy": ["head_yaw", "head_roll", "body_roll"],
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 
 try:
     from .. import db, context, context_guard, prompt_builder, psyche_engine, \
-        scan_models, safety, tools as agent_tools
+        safety, tools as agent_tools
     from ..config import settings
 except ImportError:
     import db
@@ -18,7 +18,6 @@ except ImportError:
     import context_guard
     import prompt_builder
     import psyche_engine
-    import scan_models
     import safety
     import tools as agent_tools
     from config import settings
@@ -48,9 +47,10 @@ AGENT_RULES = (
 )
 
 REPLY_FORMAT_RULES = (
-    "【回复格式】你是一个真实的聊天伴侣，不是客服。绝对不要输出长篇大论！"
-    "必须把回复拆分成 1~3 个短句，用 `|||` 隔开。"
-    "例如：'你回来啦！|||今天工作累不累呀？'"
+    "【回复格式】你是一个真实的聊天伴侣，不是客服，也不要写小作文。"
+    "用 1~4 个短句表达，用 `|||` 隔开；"
+    "如果用户在讲具体的事，可以有一句稍微展开（不超过 60 字），"
+    "但不要分点、不要罗列。每次最多问一个后续问题，不要连环追问。"
 )
 
 
@@ -66,16 +66,16 @@ def emotion_from_pad(state: dict) -> str:
 
 
 def _ensure_short_sentences(reply: str) -> str:
-    """切分兜底：确保回复以 `|||` 分隔成短句。"""
+    """切分兜底：确保回复以 `|||` 分隔成短句，最多 4 段。"""
     if not reply: return reply
     if "|||" in reply:
         parts = [p.strip() for p in reply.split("|||") if p.strip()]
-        return "|||".join(parts[:3])
+        return "|||".join(parts[:4])
 
     sentences = [s.strip() for s in _re.split(r"(?<=[。！？!?…])", reply) if s.strip()]
     if not sentences: return reply
-    if len(sentences) == 1 and len(sentences[0]) <= 30: return sentences[0]
-    return "|||".join(sentences[:3])
+    if len(sentences) == 1 and len(sentences[0]) <= 60: return sentences[0]
+    return "|||".join(sentences[:4])
 
 
 BRAIN_IDLE = "idle"
@@ -118,10 +118,31 @@ def _build_system_prompt_static() -> str:
     return _STATIC_PREFIX
 
 
+def _context_prompt() -> str:
+    """桌面情境（前台窗口/空闲）；关闭或采样失败时返回空串。"""
+    try:
+        try:
+            from ..context_awareness import monitor
+        except ImportError:
+            from context_awareness import monitor
+        text = monitor.summary()
+        if not text:
+            return ""
+        return (
+            "【主人此刻的电脑情境】" + text
+            + "这只是帮助你接话的背景，不要逐条复述，"
+              "也不要透露你在监控窗口标题；不确定时不要硬猜。"
+        )
+    except Exception:
+        return ""
+
+
 def _build_system_prompt_dynamic(brain_prompt: str) -> str:
     state_summary = psyche_engine.get_state_summary_text()
     parts = []
     if brain_prompt: parts.append(brain_prompt)
+    context_text = _context_prompt()
+    if context_text: parts.append(context_text)
     if state_summary: parts.append(state_summary)
     return "\n".join(parts)
 
@@ -131,11 +152,21 @@ def _build_system_prompt_rag(session_id: str | None, ctx: dict | None = None) ->
     if session_id is None and ctx is None: return ""
 
     if ctx is not None:
-        summaries = db.list_summary_messages(session_id=session_id, limit=3)
+        # 只取真正的摘要：排除“记忆消化完毕”“注入失败”这类系统通知，
+        # 否则它们会被当成长期摘要塞进提示词。
+        raw_summaries = db.list_summary_messages(session_id=session_id, limit=10)
+        summaries = [
+            s for s in raw_summaries
+            if not (s.get("content") or "").lstrip().startswith("【系统】")
+        ][:3]
         if summaries:
             rag_parts.append("【长期摘要】")
             for s in reversed(summaries):
-                rag_parts.append(" - " + (s["content"] or "").strip())
+                content = (s["content"] or "").strip()
+                # 去掉每段自带的标题，避免提示词里出现四层“【长期摘要】”
+                if content.startswith("【长期摘要】"):
+                    content = content[len("【长期摘要】"):].strip()
+                rag_parts.append(" - " + content)
         if ctx.get("identity_nodes"):
             rag_parts.append("【你的行为准则】")
             for node in ctx["identity_nodes"]:
@@ -174,32 +205,73 @@ def _is_casual_greeting(text: str) -> bool:
     return False
 
 
+def _custom_sticker_prompt() -> str:
+    """把用户素材库里最近的表情包名字注入提示词，让她也能主动使用。
+
+    只读目录，不碰数据库；名字去重、截断，避免提示词无限增长。
+    """
+    directory = Path(settings.pet_data_dir) / "media" / "stickers"
+    if not directory.is_dir():
+        return ""
+    names: list[str] = []
+    try:
+        files = sorted(
+            (p for p in directory.iterdir()
+             if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return ""
+    for path in files:
+        name = _re.sub(r"^[0-9a-f]{12}_", "", path.name)
+        name = _re.sub(r"\.(png|jpe?g|gif|webp|bmp)$", "", name, flags=_re.IGNORECASE)
+        name = name.replace("\n", " ").strip()
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= 12:
+            break
+    if not names:
+        return ""
+    return (
+        "【用户素材库表情】除内置表情外，你还可以使用用户保存的这些表情："
+        + "、".join(names)
+        + "。需要时同样在回复末尾写 [sticker:表情名]，不要编造不存在的名字。"
+    )
+
+
 def build_messages(session_id: str | None, user_input: str, skip_rag: bool = False) -> list[dict]:
     """拼装 messages。加入动态身份识别与强制记忆召回。"""
     brain_prompt = _brain_state_prompt()
     static = _build_system_prompt_static()
     dynamic = _build_system_prompt_dynamic(brain_prompt)
 
-    # 【关键修复1】获取当前激活存档的名字，让大模型有自我认知
-    role_name = "桌面伴侣"
+    # 【关键修复1】角色名唯一真相源：当前激活存档的 save_name
+    role_name = "小轩"
     try:
         active_save = db.get_active_save()
         if active_save and active_save.get("save_name"):
-            role_name = active_save["save_name"]
+            role_name = str(active_save["save_name"]).replace("\n", " ").strip()[:20]
     except Exception:
         pass
 
-    # 【关键修复2】强行注入身份底线，防止模型变成无情的助手
+    # 【关键修复2】只注入存档名；模型自带名（saves.model_name）是资源元信息，
+    # 不进提示词，避免“薇薇安 / 玄宝”两套名字互相打架。
     identity_prompt = (
-        f"你现在的名字叫【{role_name}】。\n"
-        f"【核心记忆底线】你是一个有长期记忆的智能体，必须依赖下方的【相关记忆】回答用户。如果用户问你是谁，你就是{role_name}。\n"
+        f"你的名字是【{role_name}】。这是唯一有效的名字，任何情况下都用它自称和介绍自己。\n"
+        "模型文件、角色素材自带的命名只是技术资源名，不是你的名字；"
+        "不要用它自称，也不要用它解释自己的身份。\n"
+        f"【核心记忆底线】你是一个有长期记忆的智能体，必须依赖下方的【相关记忆】回答用户。"
+        f"如果用户问你是谁，你就是{role_name}。\n"
     )
 
     if not verify_static_prefix():
         print("[warn] 静态前缀与快照不一致，前缀缓存将失效，请检查是否有动态内容混入")
 
+    sticker_prompt = _custom_sticker_prompt()
+
     if session_id is None:
-        system_parts = [p for p in (identity_prompt, static, dynamic) if p]
+        system_parts = [p for p in (identity_prompt, static, dynamic, sticker_prompt) if p]
         return context_guard.trim_messages([
             {"role": "system", "content": "\n".join(system_parts)},
             {"role": "user", "content": user_input},
@@ -217,7 +289,7 @@ def build_messages(session_id: str | None, user_input: str, skip_rag: bool = Fal
         rag = _build_system_prompt_rag(session_id, ctx)
 
     # 组装：身份 + 规则 + 情绪策略 + 记忆
-    system_parts = [p for p in (identity_prompt, static, dynamic, rag) if p]
+    system_parts = [p for p in (identity_prompt, static, dynamic, sticker_prompt, rag) if p]
     system_prompt = "\n".join(system_parts)
 
     messages = [{"role": "system", "content": system_prompt}]
@@ -285,15 +357,9 @@ def _ensure_default_save() -> None:
             db_conn.commit()
         finally: db_conn.close()
 
-        default_model_path = None
-        try:
-            cfg = scan_models.load_config()
-            models = cfg.get("models", [])
-            if models: default_model_path = models[0].get("path")
-        except Exception: pass
-
-        save = db.create_save("薇薇安", live2d_model_path=default_model_path)
-        print(f"[startup] 首次启动，已创建默认存档 薇薇安 ({save['save_id']})")
+        # 默认名用项目自己的名字，不再使用模型素材自带名（避免 IP 名变成角色自称）。
+        save = db.create_save("小轩", model_name="")
+        print(f"[startup] 首次启动，已创建默认存档 小轩 ({save['save_id']})")
         return
 
     if active is None:
@@ -325,6 +391,8 @@ def get_state_panel() -> dict:
     state = db.get_agent_state()
     relationship = db.get_relationship()
     user_memories = db.search_user_memories(limit=5)
+    active_save = db.get_active_save() or {}
+    role_name = str(active_save.get("save_name") or "小轩").strip()[:20]
 
     ocean = {k: round(float(personality.get(k, 0.5)), 3) for k in ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")}
     pad = {"P": round(float(state.get("pad_p", 0.0)), 3), "A": round(float(state.get("pad_a", 0.0)), 3), "D": round(float(state.get("pad_d", 0.0)), 3)}
@@ -332,7 +400,7 @@ def get_state_panel() -> dict:
     affinity = round(float(relationship.get("affinity", 0.5)), 3)
 
     return {
-        "role": {"ocean": ocean, "pad": pad, "needs": needs, "affinity": affinity, "interactions": int(relationship.get("interactions", 0))},
+        "role": {"name": role_name, "ocean": ocean, "pad": pad, "needs": needs, "affinity": affinity, "interactions": int(relationship.get("interactions", 0))},
         "user": {
             "tags": [m["text"] for m in user_memories if m.get("text")],
             "anchors": [{"text": m["text"], "importance": m.get("importance", 0.5), "source": m.get("source", "unknown")} for m in user_memories if m.get("text")],

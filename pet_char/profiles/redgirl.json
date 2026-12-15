@@ -1,0 +1,24 @@
+{
+  "name": "redgirl",
+  "targetHeight": 1.55,
+  "basePose": {
+    "rightUpperArm": [{ "axis": "z", "value": 1.08 }],
+    "leftUpperArm": [{ "axis": "z", "value": -1.08 }],
+    "rightLowerArm": [{ "axis": "z", "value": 0.12 }],
+    "leftLowerArm": [{ "axis": "z", "value": -0.12 }]
+  },
+  "expressionAliases": {
+    "joy": ["happy"],
+    "fun": ["happy"],
+    "sorrow": ["sad"]
+  },
+  "springBone": {
+    "groups": {
+      "Bust": { "dragForce": 0.10 },
+      "Skirt": { "dragForce": 0.22, "stiffnessScale": 0.95 },
+      "CoatSkirt": { "dragForce": 0.20, "stiffnessScale": 0.90 },
+      "Hair": { "dragForce": 0.52, "stiffnessScale": 0.95 },
+      "RabbitTail": { "dragForce": 0.55 }
+    }
+  }
+}

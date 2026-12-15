@@ -15,6 +15,15 @@ class ChatResponse {
   /// 动作引擎合成的时间轴（无动作意图时为 null）。
   final Map<String, dynamic>? actionTimeline;
 
+  /// 音乐指令：play / stop，空串表示不动。
+  final String music;
+
+  /// 指定曲目（用户点歌时带上；空串表示随机）。
+  final String musicTrack;
+
+  /// 图片理解结果（有图时回填）。
+  final String imageSummary;
+
   ChatResponse({
     required this.reply,
     required this.sessionId,
@@ -22,6 +31,9 @@ class ChatResponse {
     this.padP = 0.0,
     this.padA = 0.0,
     this.actionTimeline,
+    this.music = '',
+    this.musicTrack = '',
+    this.imageSummary = '',
   });
 
   factory ChatResponse.fromJson(Map<String, dynamic> json) {
@@ -33,6 +45,9 @@ class ChatResponse {
       padP: (json['pad_p'] as num?)?.toDouble() ?? 0.0,
       padA: (json['pad_a'] as num?)?.toDouble() ?? 0.0,
       actionTimeline: timeline is Map<String, dynamic> ? timeline : null,
+      music: json['music'] as String? ?? '',
+      musicTrack: json['music_track'] as String? ?? '',
+      imageSummary: json['image_summary'] as String? ?? '',
     );
   }
 }
@@ -44,6 +59,8 @@ class ProactiveMessage {
   final String emotion;
   final double padP;
   final double padA;
+  /// 主动开口时伴随的动作 ID（如 peek / wave / smile）
+  final String action;
 
   ProactiveMessage({
     required this.hasMessage,
@@ -51,6 +68,7 @@ class ProactiveMessage {
     this.emotion = '',
     this.padP = 0.0,
     this.padA = 0.0,
+    this.action = '',
   });
 
   factory ProactiveMessage.fromJson(Map<String, dynamic> json) {
@@ -60,6 +78,36 @@ class ProactiveMessage {
       emotion: json['emotion'] as String? ?? '',
       padP: (json['pad_p'] as num?)?.toDouble() ?? 0.0,
       padA: (json['pad_a'] as num?)?.toDouble() ?? 0.0,
+      action: json['action'] as String? ?? '',
+    );
+  }
+}
+
+/// 素材库条目：内置表情、用户保存的表情或图片。
+class MediaItem {
+  final String id;
+  final String kind; // sticker / image
+  final String name;
+  final String url;
+  final String source; // builtin / user
+
+  const MediaItem({
+    required this.id,
+    required this.kind,
+    required this.name,
+    required this.url,
+    this.source = 'user',
+  });
+
+  bool get isSticker => kind == 'sticker';
+
+  factory MediaItem.fromJson(Map<String, dynamic> json) {
+    return MediaItem(
+      id: json['id'] as String? ?? '',
+      kind: json['kind'] as String? ?? 'image',
+      name: json['name'] as String? ?? '',
+      url: json['url'] as String? ?? '',
+      source: json['source'] as String? ?? 'user',
     );
   }
 }
@@ -90,51 +138,6 @@ class SummaryItem {
   }
 }
 
-class AvatarInfo {
-  final String avatarId;
-  final String emotionTag;
-  final String imageBase64;
-  final String version;
-
-  AvatarInfo({
-    required this.avatarId,
-    required this.emotionTag,
-    required this.imageBase64,
-    required this.version,
-  });
-
-  factory AvatarInfo.fromJson(Map<String, dynamic> json) {
-    return AvatarInfo(
-      avatarId: json['avatar_id'] as String? ?? '',
-      emotionTag: json['emotion_tag'] as String? ?? '',
-      imageBase64: json['image_base64'] as String? ?? '',
-      version: _asString(json['version']),
-    );
-  }
-}
-
-class AvatarListItem {
-  final String avatarId;
-  final String emotionTag;
-  final String imagePath;
-  final String version;
-
-  AvatarListItem({
-    required this.avatarId,
-    required this.emotionTag,
-    required this.imagePath,
-    required this.version,
-  });
-
-  factory AvatarListItem.fromJson(Map<String, dynamic> json) {
-    return AvatarListItem(
-      avatarId: json['avatar_id'] as String? ?? '',
-      emotionTag: json['emotion_tag'] as String? ?? '',
-      imagePath: json['image_path'] as String? ?? '',
-      version: _asString(json['version']),
-    );
-  }
-}
 
 class ApiError {
   final String error;
@@ -164,10 +167,4 @@ List<String> _asStringList(dynamic value) {
   }
   if (value is String) return [value];
   return const [];
-}
-
-/// 把 JSON 值安全转成字符串，兼容 int（后端 version 是整数）等类型。
-String _asString(dynamic value) {
-  if (value == null) return '';
-  return value.toString();
 }

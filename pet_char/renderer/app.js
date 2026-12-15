@@ -1,0 +1,548 @@
+import * as THREE from 'three';
+import { VRMAdapter } from './vrm-adapter.js';
+import { MusicPlayer } from './music.js';
+import { LipSyncPlayer } from './lip-sync.js';
+import { ClickZones, TOUCH_REACTIONS } from './click-zones.js';
+import { TouchBubble } from './touch-bubble.js';
+import { TouchVoice } from './touch-voice.js';
+
+const bootStarted = performance.now();
+
+const canvas = document.getElementById('stage');
+const statusEl = document.getElementById('status');
+const api = window.petAPI;
+
+function setStatus(text, show = true) {
+  statusEl.textContent = text || '';
+  statusEl.classList.toggle('show', Boolean(show && text));
+}
+
+function makeShadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+  g.addColorStop(0, 'rgba(0,0,0,0.38)');
+  g.addColorStop(0.55, 'rgba(0,0,0,0.16)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  alpha: true,
+  antialias: true,
+  preserveDrawingBuffer: true,
+  powerPreference: 'high-performance',
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.setClearColor(0x000000, 0);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+scene.background = null;
+
+const camera = new THREE.PerspectiveCamera(
+  30,
+  window.innerWidth / window.innerHeight,
+  0.05,
+  30,
+);
+camera.position.set(0, 0.9, 3.4);
+camera.lookAt(0, 0.8, 0);
+
+const hemi = new THREE.HemisphereLight(0xffffff, 0x445566, 2.0);
+scene.add(hemi);
+
+const key = new THREE.DirectionalLight(0xffffff, 2.2);
+key.position.set(1.6, 2.4, 2.2);
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0xaa99ff, 1.1);
+rim.position.set(-2.0, 1.4, -1.2);
+scene.add(rim);
+
+const shadow = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 0.6),
+  new THREE.MeshBasicMaterial({
+    map: makeShadowTexture(),
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  }),
+);
+shadow.rotation.x = -Math.PI / 2;
+shadow.position.set(0, 0.003, 0);
+shadow.renderOrder = 1;
+scene.add(shadow);
+
+const adapter = new VRMAdapter({ scene, camera, renderer, shadow });
+const musicPlayer = new MusicPlayer({
+  scene, camera, adapter, rim,
+});
+const lipSync = new LipSyncPlayer();
+lipSync.onEnded = () => {
+  musicPlayer.setDuck(false);
+  adapter.clearLip();
+};
+lipSync.onError = () => {
+  musicPlayer.setDuck(false);
+  adapter.clearLip();
+};
+
+const clickZones = new ClickZones(adapter);
+const touchBubble = new TouchBubble(document.getElementById('touch-bubble'));
+const touchVoice = new TouchVoice({
+  play: (url) => playVoiceUrl(url),
+  enabled: localStorage.getItem('xinxuan.touchVoice') !== '0',
+});
+let lastTouchAt = 0;
+let zoomHintTimer = 0;
+
+function readGpuName() {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(ext
+      ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+      : gl.getParameter(gl.RENDERER));
+  } catch (_) {
+    return 'unknown';
+  }
+}
+
+const gpuName = readGpuName();
+const perf = {
+  bootMs: null,
+  frames: 0,
+  fps: 0,
+  frameMs: 0,
+  lastFrameMs: 0,
+  maxFrameMs: 0,
+  windowFrames: 0,
+  windowStarted: performance.now(),
+};
+
+function renderStats() {
+  return {
+    gpu: gpuName,
+    webgl: renderer.capabilities.isWebGL2 ? 'WebGL2' : 'WebGL1',
+    calls: renderer.info.render.calls,
+    triangles: renderer.info.render.triangles,
+    lines: renderer.info.render.lines,
+    points: renderer.info.render.points,
+    geometries: renderer.info.memory.geometries,
+    textures: renderer.info.memory.textures,
+    programs: renderer.info.programs?.length ?? null,
+    pixelRatio: renderer.getPixelRatio(),
+    drawingBuffer: [renderer.domElement.width, renderer.domElement.height],
+  };
+}
+
+async function loadConfig() {
+  let config = { model: '../assets/vrm/placeholder.vrm', targetHeight: 1.55 };
+  try {
+    const res = await fetch('../models.json', { cache: 'no-store' });
+    if (res.ok) config = { ...config, ...(await res.json()) };
+  } catch (_) {
+    // ignore
+  }
+
+  if (config.profile) {
+    try {
+      const modelsUrl = new URL('../models.json', window.location.href);
+      const profileUrl = new URL(config.profile, modelsUrl);
+      const profileRes = await fetch(profileUrl, { cache: 'no-store' });
+      if (profileRes.ok) config.profileData = await profileRes.json();
+      else console.warn(`[VRM] profile not found: ${profileUrl}`);
+    } catch (err) {
+      console.warn('[VRM] profile load failed:', err?.message || err);
+    }
+  }
+  return config;
+}
+
+let pointerMoves = 0;
+let cursorSamples = 0;
+let dragStarts = 0;
+let lastOpaqueValue = null;
+const alphaPixel = new Uint8Array(4);
+
+function isOpaqueAt(clientX, clientY) {
+  const gl = renderer.getContext();
+  const bufferW = renderer.domElement.width;
+  const bufferH = renderer.domElement.height;
+  const x = Math.max(0, Math.min(bufferW - 1, Math.floor(clientX * bufferW / window.innerWidth)));
+  const y = Math.max(0, Math.min(bufferH - 1, Math.floor((window.innerHeight - clientY) * bufferH / window.innerHeight)));
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, alphaPixel);
+  return alphaPixel[3] > 12;
+}
+
+const pointer = { down: null, dragStarted: false };
+
+function endDrag() {
+  if (pointer.dragStarted) {
+    pointer.dragStarted = false;
+    api?.dragEnd?.();
+  }
+  pointer.down = null;
+}
+
+window.addEventListener('pointermove', (event) => {
+  pointerMoves += 1;
+  const nx = (event.clientX / window.innerWidth) * 2 - 1;
+  const ny = -((event.clientY / window.innerHeight) * 2 - 1);
+  adapter.lookAt(nx, ny);
+
+  if (pointer.down && !pointer.dragStarted) {
+    const dx = event.clientX - pointer.down.x;
+    const dy = event.clientY - pointer.down.y;
+    if (Math.hypot(dx, dy) > 4) {
+      pointer.dragStarted = true;
+      dragStarts += 1;
+      api?.dragStart?.();
+    }
+  }
+});
+
+window.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  const hit = clickZones.pick(event.clientX, event.clientY);
+  if (!hit) return;
+  try { canvas.setPointerCapture(event.pointerId); } catch (_) {}
+  pointer.down = { x: event.clientX, y: event.clientY, hit };
+  pointer.dragStarted = false;
+  adapter.noteInteraction();
+});
+
+// 点击部位 -> 语音情绪（L0 韵律偏移，需与后端 EMOTION_PROSODY 的 key 对应）。
+const ZONE_VOICE = {
+  head: 'shy',
+  face: 'shy',
+  leftHand: 'happy',
+  rightHand: 'happy',
+  chest: 'happy',
+  spine: 'calm',
+};
+
+function triggerTouch(zone) {
+  const reaction = TOUCH_REACTIONS[zone];
+  if (!reaction) return;
+  const result = adapter.playAction(reaction.action);
+  if (!result?.ok && result?.reason !== 'lower_priority') {
+    console.warn(`[touch] action ${reaction.action} rejected: ${result?.reason}`);
+  }
+  const line = clickZones.pickLine(zone);
+  touchBubble.show(line);
+  touchVoice.speak(line, ZONE_VOICE[zone] || 'calm');
+}
+
+function logTouch(payload) {
+  try {
+    api?.logTouch?.(payload);
+  } catch (_) { /* 日志失败不影响交互 */ }
+}
+
+window.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  const hit = clickZones.pick(event.clientX, event.clientY);
+  if (!hit) return;
+  try { canvas.setPointerCapture(event.pointerId); } catch (_) {}
+  pointer.down = {
+    x: event.clientX,
+    y: event.clientY,
+    hit,
+    time: performance.now(),
+    pointerType: event.pointerType || 'unknown',
+  };
+  pointer.dragStarted = false;
+  adapter.noteInteraction();
+});
+
+window.addEventListener('pointerup', (event) => {
+  try { canvas.releasePointerCapture(event.pointerId); } catch (_) {}
+  if (!pointer.down) return;
+  const down = pointer.down;
+  pointer.down = null;
+
+  if (pointer.dragStarted) {
+    endDrag();
+    logTouch({ zone: down.hit?.zone, reason: 'drag', pointerType: down.pointerType });
+    return;
+  }
+
+  const durationMs = Math.round(performance.now() - down.time);
+  const zone = down.hit && down.hit.zone;
+
+  // 长按（按住超过 1.2s 再松开）多为拖拽/停留残余，不算戳一下。
+  if (durationMs > 1200) {
+    logTouch({ zone, reason: 'long_press', durationMs, pointerType: down.pointerType });
+    return;
+  }
+
+  if (zone) {
+    const now = performance.now();
+    if (now - lastTouchAt < 600) {
+      logTouch({ zone, reason: 'throttle', durationMs, pointerType: down.pointerType });
+      return;
+    }
+    lastTouchAt = now;
+    triggerTouch(zone);
+    logTouch({
+      zone,
+      reason: 'triggered',
+      durationMs,
+      pointerType: down.pointerType,
+      x: Math.round(event.clientX),
+      y: Math.round(event.clientY),
+    });
+  }
+});
+
+window.addEventListener('pointercancel', endDrag);
+window.addEventListener('blur', endDrag);
+
+api?.onCursor?.((pos) => {
+  if (!pos) return;
+  cursorSamples += 1;
+  const nx = (pos.x / window.innerWidth) * 2 - 1;
+  const ny = -((pos.y / window.innerHeight) * 2 - 1);
+  adapter.lookAt(nx, ny);
+  const opaque = isOpaqueAt(pos.x, pos.y);
+  lastOpaqueValue = opaque;
+  api.reportOpaque?.(opaque);
+});
+
+window.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  // 只有右键在人物画布上才弹角色菜单；透明穿透区域的右键仍交给下层窗口。
+  if (event.target === canvas) api?.showContextMenu?.();
+});
+
+// 滚轮缩放：只有光标在人物不透明区域时窗口才接收得到 wheel（鼠标穿透由
+// 主进程按 alpha 控制）；聊天壳是独立窗口，其列表滚动不会走到这里。
+window.addEventListener('wheel', (event) => {
+  if (event.target !== canvas) return;
+  event.preventDefault();
+  // deltaY>0（向下滚）→ 缩小；按比例给增量，触控板也顺滑。
+  const delta = -event.deltaY * 0.0016;
+  if (delta) api?.zoomBy?.(delta);
+}, { passive: false });
+
+api?.onZoomChanged?.((z) => {
+  if (!z) return;
+  setStatus(`缩放 ${Math.round(z * 100)}%`);
+  if (zoomHintTimer) clearTimeout(zoomHintTimer);
+  zoomHintTimer = setTimeout(() => setStatus('', false), 900);
+});
+
+function onResize() {
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', onResize);
+
+api?.onState?.((state) => {
+  if (!state) return;
+  adapter.setEmotion(state.emotion, state.padP, state.padA);
+});
+
+api?.onAction?.((actionId) => {
+  if (!actionId) return;
+  const result = adapter.playAction(actionId);
+  if (!result?.ok) console.warn(`[VRM] action rejected: ${actionId} (${result?.reason || 'unknown'})`);
+});
+
+api?.onInstallAction?.((recipe) => {
+  const result = adapter.installRecipe(recipe);
+  if (!result?.ok) {
+    console.warn(`[VRM] action install rejected: ${recipe?.motion_id || '?'} (${result?.reason || 'unknown'})`);
+  }
+});
+
+api?.onRemoveAction?.((actionId) => {
+  const result = adapter.removeRecipe(actionId);
+  if (!result?.ok) console.warn(`[VRM] action remove rejected: ${actionId}`);
+});
+
+api?.onSpeak?.((text) => {
+  adapter.noteInteraction();
+  adapter.speak(text || '');
+});
+
+// 播放一条 TTS 音频：压低背景音乐并驱动真口型；失败回落静默。
+async function playVoiceUrl(url) {
+  if (!url) return;
+  adapter.noteInteraction();
+  adapter.mouthUntil = 0; // 音频口型优先，避免结束后假嘴型继续动
+  musicPlayer.setDuck(true);
+  const result = await lipSync.play(url);
+  if (!result?.ok) {
+    musicPlayer.setDuck(false);
+    adapter.clearLip();
+  }
+}
+
+// 后端主动推送的聊天 TTS 音频。
+api?.onSpeakAudio?.((url) => {
+  playVoiceUrl(url);
+});
+
+api?.onEmotion?.((state) => {
+  if (!state) return;
+  adapter.setEmotion(state.emotion, state.padP, state.padA);
+});
+
+api?.onMusicPlay?.((track) => {
+  musicPlayer.start(track);
+});
+
+api?.onMusicStop?.(() => {
+  musicPlayer.stop();
+});
+
+let lastFrameTime = performance.now();
+
+function animate(now = performance.now()) {
+  requestAnimationFrame(animate);
+  const rawDelta = now - lastFrameTime;
+  lastFrameTime = now;
+  const delta = Math.min(rawDelta / 1000, 0.05);
+  const lipWeights = lipSync.update(delta);
+  if (lipSync.active) adapter.setLipFrame(lipWeights);
+  else adapter.clearLip();
+  adapter.update(delta);
+  touchBubble.update(clickZones.headAnchor());
+  musicPlayer.update(delta);
+  renderer.render(scene, camera);
+
+  perf.frames += 1;
+  perf.windowFrames += 1;
+  perf.lastFrameMs = rawDelta;
+  perf.frameMs = perf.frameMs * 0.9 + rawDelta * 0.1;
+  perf.maxFrameMs = Math.max(perf.maxFrameMs, rawDelta);
+  if (now - perf.windowStarted >= 1000) {
+    perf.fps = perf.windowFrames * 1000 / (now - perf.windowStarted);
+    perf.windowFrames = 0;
+    perf.windowStarted = now;
+  }
+}
+
+async function boot() {
+  try {
+    setStatus('正在加载 VRM…');
+    const config = await loadConfig();
+    await adapter.load(config.model, {
+      targetHeight: config.targetHeight ?? 1.55,
+      profile: config.profileData || {},
+    });
+
+    const h = adapter.height || 1.55;
+    camera.position.set(0, h * 0.55, h * 3.0);
+    camera.lookAt(0, h * 0.52, 0);
+    camera.updateProjectionMatrix();
+
+    perf.bootMs = Math.round(performance.now() - bootStarted);
+    setStatus('', false);
+    api?.modelReady?.();
+    console.log(
+      `[VRM] loaded: ${config.model}, height=${h.toFixed(2)}, `
+      + `bones=${adapter.capabilities?.humanoidBoneCount ?? 0}, `
+      + `expressions=${adapter.expressionNames.join(',')}`,
+    );
+  } catch (err) {
+    console.error('[VRM] load failed:', err);
+    setStatus(`VRM 加载失败：${err?.message || err}`, true);
+  }
+  lastFrameTime = performance.now();
+  perf.windowStarted = lastFrameTime;
+  perf.windowFrames = 0;
+  animate();
+
+  // 空闲预热点击台词（含部位情绪键），首次点击即可播放对应缓存。
+  const allTouchLines = Object.entries(TOUCH_REACTIONS).flatMap(
+    ([zone, reaction]) => (reaction.lines || []).map((text) => ({
+      text,
+      emotion: ZONE_VOICE[zone] || 'calm',
+    })),
+  );
+  touchVoice.prewarm(allTouchLines);
+}
+
+// 调试入口：控制台可调用 window.pet.playAction('wave')
+window.pet = {
+  adapter,
+  music: musicPlayer,
+  lipSync,
+  zones: clickZones,
+  bubble: touchBubble,
+  voice: touchVoice,
+  setTouchVoice: (on) => {
+    touchVoice.setEnabled(on);
+    localStorage.setItem('xinxuan.touchVoice', on ? '1' : '0');
+  },
+  playAction: (id) => adapter.playAction(id),
+  touch: (zone) => triggerTouch(zone),
+  zoomBy: (delta) => api?.zoomBy?.(delta),
+  installAction: (recipe) => adapter.installRecipe(recipe),
+  removeAction: (id) => adapter.removeRecipe(id),
+  speak: (text) => adapter.speak(text),
+  setEmotion: (emotion, p, a) => adapter.setEmotion(emotion, p, a),
+  diagnose: (x, y) => ({
+    alpha: isOpaqueAt(x, y) ? 255 : 0,
+    hit: adapter.hitTest(x, y),
+    zone: clickZones.pick(x, y),
+  }),
+  debug: () => ({
+    pointerMoves,
+    cursorSamples,
+    dragStarts,
+    lastOpaque: lastOpaqueValue,
+    actionId: adapter.action?.id || null,
+    actionVariant: adapter.action?.variant ?? null,
+    actionDuration: adapter.action?.duration ?? null,
+    feet: adapter.footDebug(),
+    performance: {
+      bootMs: perf.bootMs,
+      fps: Math.round(perf.fps * 10) / 10,
+      frameMs: Math.round(perf.frameMs * 10) / 10,
+      lastFrameMs: Math.round(perf.lastFrameMs * 10) / 10,
+      maxFrameMs: Math.round(perf.maxFrameMs * 10) / 10,
+      frames: perf.frames,
+      render: renderStats(),
+    },
+    capabilities: adapter.capabilities,
+    animations: {
+      clipActions: [...adapter._actionActions.keys()],
+      clipVariants: Object.fromEntries(
+        [...adapter._actionActions.entries()].map(([id, entries]) => [id, entries.length]),
+      ),
+      hasIdle: Boolean(adapter._idleAction),
+      mixerTime: adapter._mixer?.time ?? null,
+    },
+    autonomousIdle: {
+      enabled: adapter._autonomousEnabled,
+      count: adapter._autonomousCount,
+      last: adapter._lastAutonomous,
+      nextIn: Math.max(0, adapter._nextAutonomousAt - adapter.time),
+      sinceInteraction: Math.max(0, adapter.time - adapter._lastInteractionAt),
+      emotion: adapter._emotionName,
+      rawEmotion: adapter._rawEmotion,
+      pad: [adapter._padP, adapter._padA],
+      hour: new Date().getHours(),
+    },
+    innerWidth,
+    innerHeight,
+    dpr: window.devicePixelRatio,
+  }),
+};
+
+boot();

@@ -3,62 +3,49 @@
 /// 桌宠应用入口：透明、无边框、置顶窗口。
 library;
 
-import 'dart:ffi' hide Size;
-import 'dart:io';
-
-import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/legacy.dart';
 
 import 'app_state.dart';
+import 'chat_window_prefs.dart';
 import 'ui/pet_window.dart';
+import 'window_geometry.dart';
 
-/// 在当前进程环境里设置环境变量（Windows kernel32 SetEnvironmentVariableW）。
-///
-/// 为什么不用 setx：setx 只写注册表，对「之后启动的进程」才生效，
-/// 但 WebView2 的浏览器进程是从当前 Flutter 进程 fork 出去的，继承的是
-/// 当前进程环境变量 —— 所以必须在当前进程内直接设，WebView2 才能继承到
-/// WEBVIEW2_DEFAULT_BACKGROUND_COLOR，实现透明背景。
-void _setEnvVar(String name, String value) {
-  final kernel32 = DynamicLibrary.open('kernel32.dll');
-  final setEnv = kernel32.lookupFunction<
-      Int32 Function(Pointer<Utf16>, Pointer<Utf16>),
-      int Function(Pointer<Utf16>, Pointer<Utf16>)>('SetEnvironmentVariableW');
-  final namePtr = name.toNativeUtf16();
-  final valuePtr = value.toNativeUtf16();
-  try {
-    setEnv(namePtr, valuePtr);
-  } finally {
-    malloc.free(namePtr);
-    malloc.free(valuePtr);
-  }
-}
-
+/// Windows 工作区读取在 `window_geometry.dart`，胶囊态与面板态共用 DPI 换算。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  if (Platform.isWindows) {
-    // 1) 当前进程直接设（WebView2 子进程能继承到，这是关键）
-    _setEnvVar('WEBVIEW2_DEFAULT_BACKGROUND_COLOR', '00FFFFFF');
-    // 2) 同时 setx 持久化，保证以后冷启动也生效（双保险）
-    try {
-      await Process.run('cmd', [
-        '/c',
-        'setx',
-        'WEBVIEW2_DEFAULT_BACKGROUND_COLOR',
-        '00FFFFFF',
-      ]);
-    } catch (e) {
-      debugPrint('设置 WEBVIEW2_DEFAULT_BACKGROUND_COLOR 失败: $e');
-    }
-  }
-
   await windowManager.ensureInitialized();
 
-  const windowOptions = WindowOptions(
-    size: Size(360, 520),
-    minimumSize: Size(200, 300), // 允许滚轮缩小，下限 200x300
+  final prefs = await ChatWindowPrefs.load();
+  final dpr = WidgetsBinding
+      .instance.platformDispatcher.views.first.devicePixelRatio;
+  // 窗口管理器用逻辑像素；工作区也换算成逻辑像素再夹紧。
+  final workArea = getWorkAreaLogical(dpr);
+
+  // 聊天窗是独立胶囊，不按角色窗位置计算。
+  final savedBubble = prefs.bubblePosition;
+  final bubbleRect = savedBubble == null
+      ? Rect.fromLTWH(
+          workArea.right - bubbleWindowSize.width - 24,
+          // 默认放右上角：右下角常被输入法/迅雷等置顶浮层盖住，用户看不到也点不到。
+          workArea.top + 24,
+          bubbleWindowSize.width,
+          bubbleWindowSize.height,
+        )
+      : Rect.fromLTWH(
+          savedBubble.dx,
+          savedBubble.dy,
+          bubbleWindowSize.width,
+          bubbleWindowSize.height,
+        );
+  final Rect initialRect = clampRectToWorkArea(bubbleRect, workArea);
+
+  final windowOptions = WindowOptions(
+    size: initialRect.size,
+    // 3D 胶囊必须允许低于原来的 200×300 下限。
+    minimumSize: bubbleWindowSize,
     center: false,
     backgroundColor: Colors.transparent, // 绝对透明
     skipTaskbar: false,
@@ -68,17 +55,34 @@ Future<void> main() async {
   await windowManager.waitUntilReadyToShow(windowOptions, () async {
     // 彻底干掉 Windows 蓝色标题栏
     await windowManager.setAsFrameless();
+    // 圆形气泡不能带系统矩形投影，否则透明窗口会露出一个方形阴影框。
+    await windowManager.setHasShadow(false);
     await windowManager.setAlwaysOnTop(true);
-    // 初始位置：右下角
-    final display = await windowManager.getBounds();
-    const width = 360.0;
-    const height = 520.0;
-    final x = display.right - width - 16;
-    final y = display.bottom - height - 16;
-    await windowManager.setPosition(Offset(x, y));
+    await windowManager.setMinimumSize(bubbleWindowSize);
+    await windowManager.setResizable(true);
+    await windowManager.setBounds(initialRect);
     await windowManager.show();
+    // 气泡窗口不拦截鼠标穿透；用户点击/拖动都应交给 Flutter 手势。
+    await windowManager.setIgnoreMouseEvents(false);
+    // 先降再升，强制把窗口重新放到置顶组最前面；只 setAlwaysOnTop(true)
+    // 在窗口已经是 TOPMOST 时不会重新排序，会被输入法/迅雷浮层压住。
+    await windowManager.setAlwaysOnTop(false);
+    await windowManager.setAlwaysOnTop(true);
     await windowManager.focus();
   });
+
+  final savedPanel = prefs.panelPosition;
+  final initialPanelPosition = savedPanel == null
+      ? null
+      : clampRectToWorkArea(
+          Rect.fromLTWH(
+            savedPanel.dx,
+            savedPanel.dy,
+            panelWindowSize.width,
+            panelWindowSize.height,
+          ),
+          workArea,
+        ).topLeft;
 
   final appState = AppState();
   // 初始化不阻塞首帧；内部已做异常兜底。
@@ -95,7 +99,9 @@ Future<void> main() async {
           canvasColor: Colors.transparent,
           useMaterial3: true,
         ),
-        home: const PetWindow(),
+        home: PetWindow(
+          initialPanelPosition: initialPanelPosition,
+        ),
       ),
     ),
   );

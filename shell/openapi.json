@@ -355,59 +355,6 @@
           }
         }
       }
-    },
-    "/avatar/list": {
-      "get": {
-        "summary": "Avatar List",
-        "operationId": "avatar_list_avatar_list_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/avatar/{emotion_tag}": {
-      "get": {
-        "summary": "Avatar By Emotion",
-        "operationId": "avatar_by_emotion_avatar__emotion_tag__get",
-        "parameters": [
-          {
-            "name": "emotion_tag",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Emotion Tag"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {

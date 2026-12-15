@@ -1,4 +1,4 @@
-"""杂项路由：状态 / 模型 / 摘要 / 档案 / 头像 / 小说注入。
+"""杂项路由：状态 / 摘要 / 档案 / 小说注入。
 
 这些路由不属于 chat/memory/save/action 四类核心，统一放在这里。
 """
@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import os
 from pathlib import Path
 
@@ -14,7 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Uploa
 from pydantic import BaseModel
 
 try:
-    from .. import db, context, novel_injector, scan_models, vector_store
+    from .. import db, context, novel_injector, vector_store
     from ..config import settings
     from ..motion.fallback_rules import capability_state
     from ..services import memory_service
@@ -23,7 +22,6 @@ except ImportError:  # 允许在 core 目录下以脚本方式直接运行
     import db
     import context
     import novel_injector
-    import scan_models
     import vector_store
     from config import settings
     from motion.fallback_rules import capability_state
@@ -112,22 +110,6 @@ def state_panel():
     return get_state_panel()
 
 
-@router.get("/models/scan")
-def scan_live2d_models():
-    return scan_models.run_scan()
-
-
-@router.get("/models/list")
-def list_live2d_models():
-    result = scan_models.run_scan()
-    cfg = scan_models.load_config()
-    models = [m for m in cfg.get("models", [])
-              if scan_models.model_exists(m.get("path"))]
-    return {"models": models,
-            "active_model": cfg.get("active_model", ""),
-            "scan": result}
-
-
 @router.get("/summary/list")
 def summary_list(session_id: str | None = None, limit: int = 20):
     return {"items": db.list_summary_messages(session_id=session_id,
@@ -140,8 +122,14 @@ def summary_detail(message_id: str):
     if msg is None or msg["role"] != "system_summary":
         raise HTTPException(404, "summary 不存在")
     refs = msg["refs"] if isinstance(msg["refs"], dict) else {}
+    source_ids: list[str] = []
+    for key in ("source_message_ids", "archived_message_ids"):
+        source_ids.extend(refs.get(key) or [])
+    for item in refs.get("line_sources") or []:
+        source_ids.extend(item.get("source_message_ids") or [])
+    source_ids = list(dict.fromkeys(source_ids))
     source_messages = []
-    for mid in refs.get("source_message_ids", []):
+    for mid in source_ids:
         m = db.get_message_by_id(mid)
         if m is not None:
             source_messages.append({
@@ -150,6 +138,24 @@ def summary_detail(message_id: str):
                 "content": m["content"],
                 "create_time": m["create_time"],
             })
+    # 逐条摘要 → 原文：这是“摘要可回溯”的主视图
+    line_sources = []
+    for item in refs.get("line_sources") or []:
+        sources = []
+        for mid in item.get("source_message_ids") or []:
+            m = db.get_message_by_id(mid)
+            if m is not None:
+                sources.append({
+                    "message_id": m["message_id"],
+                    "role": m["role"],
+                    "content": m["content"],
+                    "create_time": m["create_time"],
+                })
+        line_sources.append({
+            "text": item.get("text", ""),
+            "memory_id": item.get("memory_id", ""),
+            "source_messages": sources,
+        })
     summary_memories = []
     for mid in refs.get("memory_ids", []):
         mem = db.get_memory(mid)
@@ -167,6 +173,7 @@ def summary_detail(message_id: str):
         "create_time": msg["create_time"],
         "refs": refs,
         "source_messages": source_messages,
+        "line_sources": line_sources,
         "summary_memories": summary_memories,
     }
 
@@ -177,8 +184,12 @@ def summary_invalidate(message_id: str):
     if msg is None or msg["role"] != "system_summary":
         raise HTTPException(404, "summary 不存在")
     refs = msg["refs"] if isinstance(msg["refs"], dict) else {}
+    mid_list = list(refs.get("memory_ids", []))
+    for item in refs.get("line_sources") or []:
+        if item.get("memory_id"):
+            mid_list.append(item["memory_id"])
     n = 0
-    for mid in refs.get("memory_ids", []):
+    for mid in dict.fromkeys(mid_list):
         db.invalidate_memory(mid)
         vector_store.remove_from_index(mid)
         n += 1
@@ -197,29 +208,6 @@ def profile_delete(fact_id: str, req: DeleteRequest):
 @router.get("/audit/list")
 def audit_list(target_type: str | None = None, limit: int = 50):
     return {"items": db.list_audit(target_type=target_type, limit=limit)}
-
-
-@router.get("/avatar/list")
-def avatar_list():
-    return {"items": db.list_avatars()}
-
-
-@router.get("/avatar/{emotion_tag}")
-def avatar_by_emotion(emotion_tag: str):
-    avatar = db.get_avatar_by_emotion(emotion_tag)
-    if avatar is None:
-        raise HTTPException(404, "avatar 不存在")
-    image_path = os.path.join(settings.pet_data_dir, avatar["image_path"])
-    if not os.path.exists(image_path):
-        raise HTTPException(404, "avatar 文件不存在")
-    with open(image_path, "rb") as f:
-        image_b64 = base64.b64encode(f.read()).decode()
-    return {
-        "avatar_id": avatar["avatar_id"],
-        "emotion_tag": avatar["emotion_tag"],
-        "image_base64": image_b64,
-        "version": avatar["version"],
-    }
 
 
 @router.post("/novel/inject")

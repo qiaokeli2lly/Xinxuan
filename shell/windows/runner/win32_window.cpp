@@ -187,6 +187,15 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_GETMINMAXINFO: {
+      // The collapsed desktop bubble is 64x64. Windows' default minimum
+      // tracking width (~135px) clamps setBounds and shifts the bubble.
+      // Allow a 64x64 minimum while still preventing unusable tiny windows.
+      auto info = reinterpret_cast<MINMAXINFO*>(lparam);
+      info->ptMinTrackSize.x = 64;
+      info->ptMinTrackSize.y = 64;
+      return 0;
+    }
     case WM_DPICHANGED: {
       auto newRectSize = reinterpret_cast<RECT*>(lparam);
       LONG newWidth = newRectSize->right - newRectSize->left;

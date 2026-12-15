@@ -1,0 +1,26 @@
+{
+  "note": "免费/自制短循环 BGM。想听自己的歌，把 mp3/wav 丢进本目录，重启 3D 角色窗即可出现在曲库。",
+  "tracks": [
+    {
+      "file": "neon_bubbles.wav",
+      "title": "霓虹泡泡",
+      "style": "city pop",
+      "bpm": 96,
+      "danceEvery": 9
+    },
+    {
+      "file": "pixel_heartbeat.wav",
+      "title": "像素心跳",
+      "style": "chiptune pop",
+      "bpm": 132,
+      "danceEvery": 7
+    },
+    {
+      "file": "night_breeze_radio.wav",
+      "title": "晚风电台",
+      "style": "lo-fi",
+      "bpm": 76,
+      "danceEvery": 11
+    }
+  ]
+}

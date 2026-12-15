@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>心轩 · 音色工坊</title>
+<style>
+  :root {
+    --pink: #ff8fb8;
+    --pink-soft: #fff0f6;
+    --purple-soft: #f1efff;
+    --ink: #6f5060;
+    --ink-light: #a78b9b;
+    --line: #ffd6e6;
+    --ok: #3aa76d;
+    --err: #e05a6e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    color: var(--ink);
+    background: linear-gradient(160deg, #ffe3ef 0%, #f3efff 55%, #e7f0ff 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .card {
+    width: 460px;
+    max-width: 100%;
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    border-radius: 26px;
+    box-shadow: 0 18px 50px rgba(214, 122, 160, 0.25);
+    padding: 26px 26px 22px;
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-size: 21px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .sub { margin: 0 0 20px; font-size: 12.5px; color: var(--ink-light); }
+  label.field { display: block; margin-bottom: 18px; }
+  .label-row {
+    display: flex; justify-content: space-between; align-items: baseline;
+    margin-bottom: 8px; font-size: 13.5px; font-weight: 700;
+  }
+  .value { color: var(--pink); font-variant-numeric: tabular-nums; }
+  select, textarea {
+    width: 100%;
+    border: 1.5px solid var(--line);
+    background: #fffafc;
+    border-radius: 14px;
+    padding: 10px 12px;
+    font-size: 13.5px;
+    color: var(--ink);
+    outline: none;
+    font-family: inherit;
+  }
+  select:focus, textarea:focus { border-color: var(--pink); }
+  textarea { resize: vertical; min-height: 74px; line-height: 1.6; }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--pink);
+    height: 26px;
+  }
+  .hint { font-size: 11.5px; color: var(--ink-light); margin-top: 2px; }
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+  button {
+    border: none;
+    border-radius: 14px;
+    padding: 11px 16px;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform .08s ease, box-shadow .15s ease, opacity .15s;
+    font-family: inherit;
+  }
+  button:active { transform: scale(0.97); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .primary {
+    background: linear-gradient(135deg, #ff9ec4, #ff7fae);
+    color: #fff;
+    box-shadow: 0 8px 18px rgba(255, 127, 174, .35);
+  }
+  .ghost {
+    background: var(--pink-soft);
+    color: var(--ink);
+    border: 1.5px solid var(--line);
+  }
+  .save {
+    background: linear-gradient(135deg, #8fb8ff, #a78bfa);
+    color: #fff;
+    box-shadow: 0 8px 18px rgba(140, 130, 240, .3);
+  }
+  #status {
+    margin-top: 16px;
+    min-height: 20px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    border-radius: 12px;
+    padding: 0 10px;
+    transition: all .2s;
+  }
+  #status.ok { background: #e9f8f0; color: var(--ok); padding: 9px 12px; }
+  #status.err { background: #fdecef; color: var(--err); padding: 9px 12px; }
+  .current {
+    margin-top: 14px; font-size: 11.5px; color: var(--ink-light);
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>🎙️ 心轩音色工坊</h1>
+    <p class="sub">拖一拖、点试听，满意后“设为默认”，聊天和点击台词会立刻换新声音。</p>
+
+    <label class="field">
+      <div class="label-row"><span>音色</span></div>
+      <select id="voice"></select>
+    </label>
+
+    <label class="field">
+      <div class="label-row">
+        <span>语速</span>
+        <span class="value" id="rateVal"></span>
+      </div>
+      <input type="range" id="rate" min="-50" max="80" step="2" value="0" />
+      <div class="hint" id="rateHint"></div>
+    </label>
+
+    <label class="field">
+      <div class="label-row">
+        <span>音调（越高越幼）</span>
+        <span class="value" id="pitchVal"></span>
+      </div>
+      <input type="range" id="pitch" min="-50" max="120" step="5" value="50" />
+      <div class="hint" id="pitchHint"></div>
+    </label>
+
+    <label class="field">
+      <div class="label-row"><span>情绪（试听时叠加韵律）</span></div>
+      <select id="emotion">
+        <option value="">不加情绪（按上面参数）</option>
+        <option value="happy">开心 · 轻快</option>
+        <option value="excited">兴奋 · 明亮</option>
+        <option value="shy">害羞 · 软</option>
+        <option value="calm">平静</option>
+        <option value="tired">慵懒 · 慢</option>
+        <option value="sad">难过 · 低沉</option>
+      </select>
+      <div class="hint">聊天时会按她的心情自动选择；这里仅用于试听对比。</div>
+    </label>
+
+    <label class="field">
+      <div class="label-row"><span>试听台词</span></div>
+      <textarea id="text">别戳啦，再戳我可要生气咯～</textarea>
+    </label>
+
+    <div class="btns">
+      <button class="primary" id="previewBtn">▶ 浏览器试听</button>
+      <button class="ghost" id="broadcastBtn">📡 让心轩念</button>
+      <button class="save" id="saveBtn">💾 设为默认</button>
+    </div>
+
+    <div id="status"></div>
+    <div class="current" id="current"></div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let audio = null;
+let voices = [];
+
+function rateHint(v) {
+  if (v <= -12) return "偏慢，温柔絮语";
+  if (v >= 12) return "偏快，活泼机灵";
+  return "正常语速";
+}
+function pitchHint(v) {
+  if (v < 10) return "偏低沉";
+  if (v <= 35) return "自然";
+  if (v <= 60) return "软萌少女";
+  if (v <= 85) return "很幼，注意可能发尖";
+  return "过高，容易刺耳";
+}
+function syncLabels() {
+  const r = Number($("rate").value);
+  const p = Number($("pitch").value);
+  $("rateVal").textContent = (r > 0 ? "+" : "") + r + "%";
+  $("pitchVal").textContent = (p > 0 ? "+" : "") + p + "Hz";
+  $("rateHint").textContent = rateHint(r);
+  $("pitchHint").textContent = pitchHint(p);
+}
+["rate", "pitch"].forEach((id) => $(id).addEventListener("input", syncLabels));
+
+function setStatus(kind, msg) {
+  const el = $("status");
+  el.className = kind || "";
+  el.textContent = msg || "";
+}
+
+async function loadOptions() {
+  try {
+    const resp = await fetch("/tts/options");
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    voices = data.voices || [];
+    const cur = data.current || {};
+    $("voice").innerHTML = voices.map((v) =>
+      `<option value="${v.id}">${v.name} · ${v.tag}</option>`).join("");
+    if (cur.voice) $("voice").value = cur.voice;
+    if (typeof cur.rate_pct === "number") $("rate").value = cur.rate_pct;
+    if (typeof cur.pitch_hz === "number") $("pitch").value = cur.pitch_hz;
+    $("current").textContent =
+      `当前默认：${cur.voice || ""}  ${cur.rate_pct ?? 0}%  ${cur.pitch_hz ?? 0}Hz`;
+    syncLabels();
+  } catch (e) {
+    setStatus("err", "连不上后端（8010），请确认心轩已启动。" + e);
+  }
+}
+
+function payload(broadcast) {
+  const emotion = $("emotion").value;
+  return {
+    text: $("text").value.trim(),
+    voice: $("voice").value,
+    rate_pct: Number($("rate").value),
+    pitch_hz: Number($("pitch").value),
+    ...(emotion ? { emotion } : {}),
+    broadcast: !!broadcast,
+  };
+}
+
+async function synthesize(broadcast) {
+  const text = $("text").value.trim();
+  if (text.length < 2) {
+    setStatus("err", "请先输入一句试听台词（至少两个字）。");
+    return null;
+  }
+  const btn = broadcast ? $("broadcastBtn") : $("previewBtn");
+  btn.disabled = true;
+  setStatus("", broadcast ? "正在让心轩念…" : "正在合成…");
+  try {
+    const resp = await fetch("/tts/synthesize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload(broadcast)),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      setStatus("err", "合成失败：" + (data.detail || data.reason || resp.status));
+      return null;
+    }
+    setStatus("ok", broadcast ? "已推送给心轩，看她的口型～" : "试听已就绪。");
+    return data.url;
+  } catch (e) {
+    setStatus("err", "请求失败：" + e);
+    return null;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("previewBtn").addEventListener("click", async () => {
+  const url = await synthesize(false);
+  if (!url) return;
+  if (audio) { audio.pause(); }
+  audio = new Audio(url);
+  audio.play().catch((e) => setStatus("err", "浏览器拦截了播放：" + e));
+});
+
+$("broadcastBtn").addEventListener("click", () => synthesize(true));
+
+$("saveBtn").addEventListener("click", async () => {
+  const btn = $("saveBtn");
+  btn.disabled = true;
+  setStatus("", "正在保存为默认…");
+  try {
+    const resp = await fetch("/tts/default", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        voice: $("voice").value,
+        rate_pct: Number($("rate").value),
+        pitch_hz: Number($("pitch").value),
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      setStatus("err", "保存失败：" + (data.detail || resp.status));
+      return;
+    }
+    const c = data.current;
+    $("current").textContent =
+      `当前默认：${c.voice}  ${c.rate_pct}%  ${c.pitch_hz}Hz（已写入配置，重启也保留）`;
+    setStatus("ok", "已设为默认，后续聊天和点击台词立即使用新音色。");
+  } catch (e) {
+    setStatus("err", "保存失败：" + e);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+loadOptions();
+</script>
+</body>
+</html>

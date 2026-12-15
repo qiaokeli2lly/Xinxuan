@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -17,21 +18,19 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 try:
     from .config import settings
     from . import db
-    from . import scan_models
     from .services import chat_service
     from .motion.fallback_rules import (
         build_model_profile, capability_state, load_profiles)
     from .routers import save_router, memory_router, chat_router, misc_router, \
-        action_router
+        action_router, vision_router, media_router, tts_router, system_router
 except ImportError:
     from config import settings
     import db
-    import scan_models
     from services import chat_service
     from motion.fallback_rules import (
         build_model_profile, capability_state, load_profiles)
     from routers import save_router, memory_router, chat_router, misc_router, \
-        action_router
+        action_router, vision_router, media_router, tts_router, system_router
 
 
 @asynccontextmanager
@@ -41,6 +40,12 @@ async def lifespan(app: FastAPI):
             '缺少 DEEPSEEK_API_KEY，请执行：setx DEEPSEEK_API_KEY "sk-..." 后重开终端'
         )
     db.init_db()
+    # 每日首次启动在后台做一次数据库一致性备份（失败只告警，不阻断启动）
+    try:
+        from .services.backup_service import maybe_daily_backup
+    except ImportError:
+        from services.backup_service import maybe_daily_backup
+    asyncio.create_task(asyncio.to_thread(maybe_daily_backup))
     # 参数能力清单（静态真相源）：启动即读一次，缺失会在启动日志里 WARN + 计数
     load_profiles()
     # 启动时确定一次参数能力：体检失败会进入"全支持降级模式"，日志与 /state 都能看见
@@ -58,6 +63,14 @@ async def lifespan(app: FastAPI):
     except ImportError:
         from scheduler import init_scheduler, shutdown_scheduler
     init_scheduler()
+    # 桌面情境感知：后台采样前台窗口/空闲时间，纯本机内存，失败不影响启动
+    try:
+        if settings.context_enabled and settings.context_level != "off":
+            from .context_awareness import monitor as context_monitor
+            context_monitor.start(level=settings.context_level)
+            print(f"[startup] 桌面情境感知已开启（level={settings.context_level}）")
+    except Exception as e:
+        print(f"[warn] 情境感知启动失败（不影响启动）: {e}")
     # 启动补跑：后台检查昨天是否需要补摘要，不阻塞 /chat
     asyncio.create_task(_startup_catchup())
     # 耗时重活全部移到后台，绝不阻塞启动 accept 请求：
@@ -92,12 +105,7 @@ async def _wal_checkpoint_loop():
 
 
 async def _startup_background_work():
-    """启动后的后台重活：模型扫描 + embedder 预热，互不阻塞、失败不影响服务。"""
-    try:
-        scan_models.sync_live2d_models()
-    except Exception as e:
-        print(f"[warn] Live2D 模型扫描失败（后台）: {e}")
-
+    """启动后的后台重活：embedder 预热，互不阻塞、失败不影响服务。"""
     try:
         from . import embedder
     except ImportError:
@@ -140,16 +148,66 @@ app = FastAPI(
     description="桌面宠物 Agent 后端 API。前端通过 HTTP 调用，不依赖 Python 环境。",
 )
 
+# CORS：默认只允许本机页面与 Electron 自定义协议；需要局域网调试时设 CORS_ALLOW_ALL=1。
+_cors_allow_all = os.getenv("CORS_ALLOW_ALL", "").strip().lower() in ("1", "true", "yes")
+if _cors_allow_all:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=(
+            r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?|pet://[^\s/]+|null)$"
+        ),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+# Host 白名单：防 DNS rebinding（恶意网页把域名解析到 127.0.0.1 时 Host 不匹配）。
+# 中间件后添加 => 位于更外层，先于 CORS/路由拒绝非法 Host。
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # 本地开发阶段放开，阶段十一收窄
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "testserver"],
+    www_redirect=False,
 )
 
-# 静态资源（表情包等）由后端直接提供：/static/stickers/xxx.png
-app.mount("/static", StaticFiles(directory=settings.pet_data_dir), name="static")
+# 只暴露表情包目录，避免把 data/ 下的 pet.db、vectors.db 等私人数据一起挂到 HTTP。
+# 前端路径仍是 /static/stickers/xxx.png。
+for _static_dir in (
+    os.path.join(settings.pet_data_dir, "stickers"),
+    os.path.join(settings.pet_data_dir, "media"),
+    os.path.join(settings.pet_data_dir, "media", "stickers"),
+    os.path.join(settings.pet_data_dir, "media", "images"),
+    os.path.join(settings.pet_data_dir, "tts"),
+):
+    os.makedirs(_static_dir, exist_ok=True)
+
+app.mount(
+    "/static/stickers",
+    StaticFiles(directory=os.path.join(settings.pet_data_dir, "stickers")),
+    name="stickers",
+)
+app.mount(
+    "/static/media",
+    StaticFiles(directory=os.path.join(settings.pet_data_dir, "media")),
+    name="media",
+)
+app.mount(
+    "/static/tts",
+    StaticFiles(directory=os.path.join(settings.pet_data_dir, "tts")),
+    name="tts",
+)
+
+# 音色工坊等内置网页（随源码发布，不含用户数据）。
+_STUDIO_DIR = os.path.join(os.path.dirname(__file__), "static")
+os.makedirs(_STUDIO_DIR, exist_ok=True)
+app.mount("/studio", StaticFiles(directory=_STUDIO_DIR), name="studio")
 
 
 @app.exception_handler(HTTPException)
@@ -179,6 +237,10 @@ app.include_router(memory_router.router)
 app.include_router(chat_router.router)
 app.include_router(misc_router.router)
 app.include_router(action_router.router)
+app.include_router(vision_router.router)
+app.include_router(media_router.router)
+app.include_router(tts_router.router)
+app.include_router(system_router.router)
 
 
 if __name__ == "__main__":
