@@ -11,6 +11,8 @@ data/avatars/
 data/models/
 data/stickers/
 data/uploads/
+data/media/
+data/tts/
 data/memory_profile.json
 data/my_avatar.jpg
 
@@ -34,3 +36,29 @@ tmp/
 # 本地生成的报告与本地配置
 model_params_report.md
 .env.local
+
+# 3D 角色窗：依赖、便携产物、冒烟截图、构建 bundle
+pet_char/node_modules/
+pet_char/dist/
+pet_char/renderer/bundle.js
+pet_char/smoke.png
+pet_char/desktop*.png
+pet_char/printwindow.png
+pet_char/dist/**/smoke.png
+
+# 受许可限制或体积较大的模型/VRoid 工程文件不入库；
+# 运行时模型放在 %AppData%\xinxuan-pet-char\models，源码目录仅保留清单与默认配置。
+pet_char/assets/vrm/*.vrm
+pet_char/assets/vrm/*.xroid
+
+# 本地数据库备份与一次性备份文件
+data/backups/
+data/*.bak*
+*.bundle
+
+# 私人网络/订阅/代理文档，不进入仓库
+Clash*.md
+
+# 项目内临时归档/私人目录（大文件与隐私资料优先放项目外）
+_archive/
+_private/

@@ -7,3 +7,4 @@ sentence-transformers
 simplevecdb
 apscheduler==3.10.4
 tiktoken
+edge-tts>=7.0.0
