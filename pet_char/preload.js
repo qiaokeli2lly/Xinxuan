@@ -18,6 +18,11 @@ contextBridge.exposeInMainWorld('petAPI', {
     ipcRenderer.on('pet-zoom-changed', handler);
     return () => ipcRenderer.removeListener('pet-zoom-changed', handler);
   },
+  onResetView: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('pet-reset-view', handler);
+    return () => ipcRenderer.removeListener('pet-reset-view', handler);
+  },
   quit: () => ipcRenderer.send('quit'),
   modelReady: () => ipcRenderer.send('model-ready'),
   onState: (callback) => {

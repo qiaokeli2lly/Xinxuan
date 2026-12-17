@@ -4,6 +4,11 @@
 
 const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'];
 
+// VRoid 系模型的 aa/ih/ou/ee/oh 是独立 morph，横纵幅度都偏大：
+// 五个同时叠加会把嘴撑爆、露出红色口腔材质（看起来像下巴发红）。
+// 因此一次只让一个主元音出声，并给总开口度设上限。
+const MAX_MOUTH_WEIGHT = 0.55;
+
 // 频段范围（Hz），按常见人声共振峰粗略划分。
 const BANDS = {
   low: [85, 300],    // 圆唇音 ou/oh
@@ -30,6 +35,7 @@ export class LipSyncPlayer {
     // 平滑后的元音权重
     this.weights = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
     this._level = 0;
+    this._vowel = 'aa';
     this.onEnded = null;
     this.onError = null;
   }
@@ -117,6 +123,7 @@ export class LipSyncPlayer {
   _resetWeights() {
     for (const k of VISEMES) this.weights[k] = 0;
     this._level = 0;
+    this._vowel = 'aa';
   }
 
   _bandEnergy(lowHz, highHz) {
@@ -159,28 +166,47 @@ export class LipSyncPlayer {
     const high = this._bandEnergy(...BANDS.high);
 
     // 频段 → 元音倾向（未归一）
-    const target = {
-      aa: clamp01(mid * 1.6),
-      ih: clamp01(high * 1.5),
-      ee: clamp01(high * 1.1 + mid * 0.25),
-      ou: clamp01(low * 1.4),
-      oh: clamp01(low * 0.9 + mid * 0.7),
+    const scores = {
+      aa: mid * 1.6 + low * 0.15,
+      ih: high * 1.5,
+      ee: high * 1.1 + mid * 0.25,
+      ou: low * 1.4,
+      oh: low * 0.9 + mid * 0.7,
     };
 
-    // 归一化，让最显著的元音主导，避免五个表情同时拉满
-    let maxV = 0.0001;
-    for (const v of VISEMES) maxV = Math.max(maxV, target[v]);
+    // 一次只选一个主元音；轻微迟滞避免频谱抖动时嘴型来回跳。
+    let best = this._vowel;
+    let bestScore = scores[best] || 0;
+    for (const v of VISEMES) {
+      if (v === best) continue;
+      if (scores[v] > bestScore * 1.18 + 0.015) {
+        best = v;
+        bestScore = scores[v];
+      }
+    }
+    this._vowel = best;
+
     const gate = level > 0.04 ? 1 : level / 0.04;
     const loudness = clamp01(0.25 + level * 1.5);
+    // 单一口型 + 上限，嘴不会张到露出大片内腔。
+    const goal = best ? gate * loudness * MAX_MOUTH_WEIGHT : 0;
 
     // attack 快、release 稍慢，更像说话而不是抖动
     const attackK = 1 - Math.exp(-28 * dt);
     const releaseK = 1 - Math.exp(-12 * dt);
     for (const v of VISEMES) {
-      const goal = (target[v] / maxV) * loudness * gate * 0.95;
-      const k = goal > this.weights[v] ? attackK : releaseK;
-      this.weights[v] += (goal - this.weights[v]) * k;
+      const target = v === best ? goal : 0;
+      const k = target > this.weights[v] ? attackK : releaseK;
+      this.weights[v] += (target - this.weights[v]) * k;
       this.weights[v] = clamp01(this.weights[v]);
+    }
+
+    // 元音交替的瞬间两个权重会短暂重叠，兜一个总上限。
+    let total = 0;
+    for (const v of VISEMES) total += this.weights[v];
+    if (total > MAX_MOUTH_WEIGHT) {
+      const k = MAX_MOUTH_WEIGHT / total;
+      for (const v of VISEMES) this.weights[v] *= k;
     }
     this._level = level;
     return this.weights;

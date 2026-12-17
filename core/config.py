@@ -52,15 +52,24 @@ class Settings(BaseSettings):
     # ====== TTS 语音合成 ======
     tts_enabled: bool = Field(
         default=True,
-        description="是否启用 edge-tts 在线合成；失败自动回落假口型。")
+        description="是否启用在线语音合成；豆包通道失败时自动回落 edge-tts，再失败回落假口型。")
     tts_voice: str = Field(
-        default="zh-CN-XiaoxiaoNeural",
-        description="edge-tts 音色：Xiaoxiao 温柔、Xiaoyi 活泼。")
+        default="doubao:zh_female_vv_uranus_bigtts",
+        description="默认音色：doubao:<speaker> 走豆包语音 2.0；zh-CN-...Neural 形式走 edge-tts。")
     tts_rate: str = Field(default="+0%", description="语速，如 +0% / -8%。")
     tts_pitch: str = Field(
-        default="+50Hz",
-        description="音调偏移，如 +35Hz / +58Hz；升高更幼态，过高会发尖。")
-    tts_timeout_sec: float = Field(default=6.0, description="单次合成超时秒数。")
+        default="+0Hz",
+        description="音调偏移，如 +35Hz / +50Hz；对豆包音色会按 240Hz 基准换算成半音。")
+    tts_timeout_sec: float = Field(default=6.0, description="edge-tts 单次合成超时秒数。")
+    tts_doubao_timeout_sec: float = Field(
+        default=15.0, description="豆包语音单次合成超时秒数。")
+    tts_fallback_voice: str = Field(
+        default="zh-CN-XiaoyiNeural",
+        description="豆包语音失败时自动回落的 edge-tts 音色。")
+    doubao_speech_api_key: str | None = Field(
+        default=None,
+        description="可选：豆包语音 API Key；默认读取系统环境变量 Speech-API-KEY，"
+                    "也可在 .env.local 用 DOUBAO_SPEECH_API_KEY 覆盖。")
     pet_char_base_url: str = Field(
         default="http://127.0.0.1:8011",
         description="3D 角色窗控制服务地址，用于推送音频播放。")

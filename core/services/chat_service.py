@@ -247,7 +247,7 @@ def build_messages(session_id: str | None, user_input: str, skip_rag: bool = Fal
     dynamic = _build_system_prompt_dynamic(brain_prompt)
 
     # 【关键修复1】角色名唯一真相源：当前激活存档的 save_name
-    role_name = "小轩"
+    role_name = "玄宝"
     try:
         active_save = db.get_active_save()
         if active_save and active_save.get("save_name"):
@@ -357,9 +357,9 @@ def _ensure_default_save() -> None:
             db_conn.commit()
         finally: db_conn.close()
 
-        # 默认名用项目自己的名字，不再使用模型素材自带名（避免 IP 名变成角色自称）。
-        save = db.create_save("小轩", model_name="")
-        print(f"[startup] 首次启动，已创建默认存档 小轩 ({save['save_id']})")
+        # 默认名使用用户确定的小名“玄宝”，不再使用模型素材自带名（避免 IP 名变成角色自称）。
+        save = db.create_save("玄宝", model_name="")
+        print(f"[startup] 首次启动，已创建默认存档 玄宝 ({save['save_id']})")
         return
 
     if active is None:
@@ -392,7 +392,7 @@ def get_state_panel() -> dict:
     relationship = db.get_relationship()
     user_memories = db.search_user_memories(limit=5)
     active_save = db.get_active_save() or {}
-    role_name = str(active_save.get("save_name") or "小轩").strip()[:20]
+    role_name = str(active_save.get("save_name") or "玄宝").strip()[:20]
 
     ocean = {k: round(float(personality.get(k, 0.5)), 3) for k in ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")}
     pad = {"P": round(float(state.get("pad_p", 0.0)), 3), "A": round(float(state.get("pad_a", 0.0)), 3), "D": round(float(state.get("pad_d", 0.0)), 3)}

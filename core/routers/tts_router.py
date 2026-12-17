@@ -23,6 +23,8 @@ class SynthRequest(BaseModel):
     emotion: str | None = None
     # True 时同时推送给 3D 角色窗播放（带口型）。
     broadcast: bool = False
+    # 豆包通道失败时是否自动回落 edge-tts；工坊试听传 False 以便如实报错。
+    fallback: bool = True
 
 
 class DefaultRequest(BaseModel):
@@ -38,6 +40,7 @@ async def options():
     return {
         "voices": tts_service.VOICE_OPTIONS,
         "current": tts_service.current_params(),
+        "doubao_available": tts_service.doubao_available(),
     }
 
 
@@ -51,7 +54,13 @@ async def synthesize(req: SynthRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
     url = await tts_service.synthesize(
-        req.text, voice=voice, rate=rate, pitch=pitch, manual=True
+        req.text,
+        voice=voice,
+        rate=rate,
+        pitch=pitch,
+        manual=True,
+        emotion=req.emotion,
+        allow_fallback=req.fallback,
     )
     if not url:
         return {"ok": False, "url": "", "reason": "tts_unavailable_or_failed"}

@@ -139,10 +139,9 @@ export function buildIdleClip({
   basePose,
   getRestQuat,
   hz = 30,
+  amplitudeScale = 1,
 }) {
   const tracks = [];
-  // 原来幅度太小，正视时几乎像静止；这里把呼吸和重心摆动提高到
-  // “能看出来但不夸张”的程度，同时保留整数周期保证无缝循环。
   const motion = {
     spine: [{ axis: 'z', cycles: 1, amplitude: 0.016 }],
     chest: [{ axis: 'x', cycles: 2, amplitude: 0.032 }],
@@ -170,7 +169,8 @@ export function buildIdleClip({
     for (const time of times) {
       const actionItems = motionItems.map((item) => ({
         axis: item.axis,
-        value: Math.sin((2 * Math.PI * item.cycles * time) / duration) * item.amplitude,
+        value: Math.sin((2 * Math.PI * item.cycles * time) / duration)
+          * item.amplitude * amplitudeScale,
       }));
       const q = buildQuat(getRestQuat(boneName), basePose[boneName], actionItems);
       values.push(q.x, q.y, q.z, q.w);

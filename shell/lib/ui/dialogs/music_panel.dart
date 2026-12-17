@@ -27,12 +27,13 @@ class _MusicPanelDialogState extends State<MusicPanelDialog> {
   bool _loading = true;
   bool _importing = false;
   bool _dragHover = false;
+  String? _deletingId;
 
   bool _playing = false;
   bool _paused = false;
   String _title = '';
   String? _currentFile;
-  double _volume = 0.85;
+  double _volume = 1.0;
   String _hint = '';
 
   @override
@@ -156,6 +157,72 @@ class _MusicPanelDialogState extends State<MusicPanelDialog> {
     });
   }
 
+  Future<void> _confirmDelete(Map<String, dynamic> track) async {
+    final file = (track['file'] ?? '').toString();
+    final title = (track['title'] ?? file).toString();
+    final external = track['external'] == true;
+    final sourceLabel = (track['sourceLabel'] ?? '外部音乐文件夹').toString();
+    if (file.isEmpty || _deletingId != null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除歌曲'),
+        content: Text(
+          '确定把「$title」移入回收站吗？\n\n'
+          '文件会进入系统回收站，需要时可以还原，不是永久删除。'
+          '${external ? '\n\n注意：它来自 $sourceLabel，删除的是该文件夹里的原始文件。' : ''}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFE0608E),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('移入回收站'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _deletingId = file;
+      _hint = '正在删除…';
+    });
+
+    final result = await widget.bridge.deleteMusic(file);
+    if (!mounted) return;
+
+    if (result?['ok'] == true) {
+      setState(() {
+        _tracks = _tracks.where((t) => (t['file'] ?? '').toString() != file).toList();
+        if (_currentFile == file) {
+          _currentFile = null;
+          _playing = false;
+          _paused = false;
+          _title = '';
+        }
+        _hint = '已移入回收站，可在系统回收站还原';
+      });
+      await Future.wait([_refreshTracks(), _refreshState()]);
+    } else {
+      final error = result?['error']?.toString() ?? 'delete_failed';
+      setState(() {
+        _hint = error == 'track_not_found'
+            ? '没找到这个文件，列表可能已过期'
+            : '删除失败：文件可能正在播放或被占用，请先停止播放再试';
+      });
+      await _refreshTracks();
+    }
+
+    if (mounted) setState(() => _deletingId = null);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Dialog(
@@ -235,7 +302,7 @@ class _MusicPanelDialogState extends State<MusicPanelDialog> {
             color: Color(0xFFFF6FA5), size: 20),
         const SizedBox(width: 6),
         const Text(
-          '心轩的歌单',
+          '玄宝的歌单',
           style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w800,
@@ -466,6 +533,28 @@ class _MusicPanelDialogState extends State<MusicPanelDialog> {
                     ],
                   ),
                 ),
+                const SizedBox(width: 4),
+                if (_deletingId == file)
+                  const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: Padding(
+                      padding: EdgeInsets.all(3),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Color(0xFFE0608E)),
+                    ),
+                  )
+                else
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '删除文件',
+                    iconSize: 19,
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    color: const Color(0xFFC39AAE),
+                    onPressed: file.isEmpty
+                        ? null
+                        : () => unawaited(_confirmDelete(track)),
+                  ),
               ],
             ),
           ),

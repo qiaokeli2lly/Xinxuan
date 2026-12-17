@@ -1,7 +1,5 @@
-// 音乐播放 + 可视化特效：WebAudio 分析节拍，驱动粒子、光环和自动伴舞。
+// 音乐播放 + 可视化特效：WebAudio 分析节拍，驱动粒子和光环。
 import * as THREE from 'three';
-
-const DANCE_POOL = ['dance', 'spin', 'wave', 'blow_heart', 'raise_hand'];
 
 function makeGlowTexture() {
   const c = document.createElement('canvas');
@@ -37,12 +35,12 @@ export class MusicPlayer {
     this.playing = false;
     this.paused = false;
     this.ducked = false;
-    this.volume = 0.85;
+    // 默认不做软件衰减：WebAudio 图只用于频谱分析，音量交给系统/音箱和面板滑块。
+    this.volume = 1.0;
     this.title = '';
     this.startedAt = 0;
     this.pulse = 0;
     this._lastBeat = 0;
-    this._danceIn = 7 + Math.random() * 4;
     this._baseRim = rim ? rim.intensity : 1.1;
 
     this._buildEffects();
@@ -110,9 +108,10 @@ export class MusicPlayer {
     this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.78;
     this.gain = this.ctx.createGain();
-    this.gain.gain.value = 0.85;
+    this.gain.gain.value = 1.0;
+    // 分析器作为旁路，不串在输出路径上；避免分析节点引入不必要的处理感。
     this.source.connect(this.analyser);
-    this.analyser.connect(this.gain);
+    this.source.connect(this.gain);
     this.gain.connect(this.ctx.destination);
     this.data = new Uint8Array(this.analyser.frequencyBinCount);
     this.audio.addEventListener('ended', () => this.stop());
@@ -141,7 +140,6 @@ export class MusicPlayer {
       this.playing = true;
       this.title = track.title || '';
       this.startedAt = performance.now();
-      this._danceIn = 5 + Math.random() * 3;
       this.particles.visible = true;
       this.ring.visible = true;
       return { ok: true, title: this.title };
@@ -166,6 +164,9 @@ export class MusicPlayer {
       if (this.ctx?.state === 'suspended') await this.ctx.resume();
       await this.audio.play();
       this.paused = false;
+      // 暂停期间特效被淡出并隐藏，恢复时重新显示。
+      this.particles.visible = true;
+      this.ring.visible = true;
     } catch (err) {
       return { ok: false, reason: String(err?.message || err) };
     }
@@ -226,6 +227,8 @@ export class MusicPlayer {
       paused: this.paused,
       title: this.title,
       volume: this.volume,
+      ducked: this.ducked,
+      sampleRate: this.ctx ? this.ctx.sampleRate : null,
       elapsed: this.playing ? (performance.now() - this.startedAt) / 1000 : 0,
       position: this.audio ? this.audio.currentTime : 0,
       duration: this.audio && Number.isFinite(this.audio.duration)
@@ -234,7 +237,7 @@ export class MusicPlayer {
   }
 
   update(dt) {
-    if (!this.playing || !this.analyser) {
+    if (!this.playing || this.paused || !this.analyser) {
       // 停止后特效淡出
       if (this.particles.visible) {
         const m = this.particles.material;
@@ -287,15 +290,6 @@ export class MusicPlayer {
     this.ring.rotation.z += dt * (0.25 + high * 0.8);
 
     if (this.rim) this.rim.intensity = this._baseRim + energy * 1.2;
-
-    // 自动伴舞：隔几秒来一个小动作，不打断当前动作
-    this._danceIn -= dt;
-    const busy = Boolean(this.adapter.action && this.adapter.action.id);
-    if (this._danceIn <= 0 && !busy) {
-      this._danceIn = 8 + Math.random() * 5;
-      const id = DANCE_POOL[Math.floor(Math.random() * DANCE_POOL.length)];
-      this.adapter.playAction(id);
-    }
   }
 
   _avg(from, to) {

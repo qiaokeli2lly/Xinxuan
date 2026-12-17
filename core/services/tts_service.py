@@ -1,7 +1,8 @@
 """TTS 语音合成服务。
 
-- 使用 edge-tts 在线神经语音，免费、无需 API Key；
-- 合成结果按“音色+语速+音调+文本”哈希缓存到 data/tts，同句不重复请求；
+- 豆包语音 2.0（火山引擎，新版 API Key 单头鉴权）为默认通道，音色 ID 形如 doubao:<speaker>；
+- edge-tts 在线神经语音保留为免费备选 + 豆包失败时的自动兜底；
+- 合成结果按“音色+语速+音调+情绪+文本”哈希缓存到 data/tts，同句不重复请求；
 - 连续失败自动熔断，避免每条回复都卡超时（手动试听不参与熔断）；
 - 合成失败返回 None，由上层回落到前端假口型，绝不影响聊天主链路；
 - 默认音色/语速/音调可由音色工坊热更新，并持久化到 core/.env.local。
@@ -27,20 +28,36 @@ try:
 except ImportError:  # 直接以脚本方式运行时
     from speech_text import prepare_for_speech
 
+try:
+    from . import tts_doubao
+except ImportError:  # 脚本模式
+    import tts_doubao
+
 _TTS_DIR = Path(settings.pet_data_dir) / "tts"
 _ENV_FILE = CORE_DIR / ".env.local"
 
-# edge-tts 7.x 实际可用的中文女声（readaloud 接口）。
+DOUBAO_PREFIX = "doubao:"
+
+# 豆包语音 2.0 预置少女音（已逐个实测），排在最前面作为默认。
 VOICE_OPTIONS = [
-    {"id": "zh-CN-XiaoxiaoNeural", "name": "晓晓", "tag": "温柔自然（当前默认）"},
-    {"id": "zh-CN-XiaoyiNeural", "name": "晓伊", "tag": "活泼清脆"},
-    {"id": "zh-TW-HsiaoChenNeural", "name": "晓辰", "tag": "台湾腔 · 软"},
-    {"id": "zh-HK-HiuGaaiNeural", "name": "曉佳", "tag": "港式女声"},
-    {"id": "zh-CN-XiaobeiNeural", "name": "晓北", "tag": "东北女声"},
-    {"id": "zh-CN-XiaoniNeural", "name": "晓妮", "tag": "陕西女声"},
+    {
+        "id": f"{DOUBAO_PREFIX}{v['speaker']}",
+        "name": v["name"],
+        "tag": v["tag"],
+        "provider": "doubao",
+    }
+    for v in tts_doubao.VOICE_OPTIONS
+] + [
+    {"id": "zh-CN-XiaoxiaoNeural", "name": "晓晓", "tag": "edge · 温柔自然", "provider": "edge"},
+    {"id": "zh-CN-XiaoyiNeural", "name": "晓伊", "tag": "edge · 活泼清脆", "provider": "edge"},
+    {"id": "zh-TW-HsiaoChenNeural", "name": "晓辰", "tag": "edge · 台湾腔软", "provider": "edge"},
+    {"id": "zh-HK-HiuGaaiNeural", "name": "曉佳", "tag": "edge · 港式女声", "provider": "edge"},
+    {"id": "zh-CN-XiaobeiNeural", "name": "晓北", "tag": "edge · 东北女声", "provider": "edge"},
+    {"id": "zh-CN-XiaoniNeural", "name": "晓妮", "tag": "edge · 陕西女声", "provider": "edge"},
 ]
 
 _VOICE_RE = re.compile(r"^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9-]+Neural$")
+_DOUBAO_SPEAKER_RE = re.compile(r"^[A-Za-z0-9_.-]{3,96}$")
 _NUM_RE = re.compile(r"(-?\d+)")
 _ENV_KEY_RE = re.compile(r"^\s*([A-Z0-9_]+)\s*=")
 
@@ -65,6 +82,9 @@ _FAIL_LIMIT = 3
 _BREAK_SECONDS = 300
 _fail_count = 0
 _disabled_until = 0.0
+# 豆包通道独立的短路计数：连续失败时聊天直接走 edge 兜底，不再每条等超时。
+_doubao_fail_count = 0
+_doubao_disabled_until = 0.0
 
 def clean_for_speech(text: str) -> str:
     """把聊天文本整理成适合朗读的文本（停顿/分句/非朗读内容清理）。
@@ -83,10 +103,29 @@ def _signed(value: int, unit: str) -> str:
     return f"{int(value):+d}{unit}"
 
 
+def split_voice(voice: str) -> tuple[str, str]:
+    """校验并拆分音色 ID：返回 (provider, 原始音色/复刻 speaker)。"""
+    voice = (voice or "").strip()
+    if voice.startswith(DOUBAO_PREFIX):
+        speaker = voice[len(DOUBAO_PREFIX):]
+        if not _DOUBAO_SPEAKER_RE.match(speaker):
+            raise ValueError(f"不支持的豆包音色 ID：{voice!r}")
+        return "doubao", speaker
+    if _VOICE_RE.match(voice):
+        return "edge", voice
+    raise ValueError(f"不支持的音色 ID：{voice!r}")
+
+
+def doubao_available() -> bool:
+    return tts_doubao.is_available(settings.doubao_speech_api_key)
+
+
 def current_params() -> dict:
     """当前生效参数（数值形式，供滑块回填）。"""
+    voice = settings.tts_voice
     return {
-        "voice": settings.tts_voice,
+        "voice": voice,
+        "provider": "doubao" if str(voice).startswith(DOUBAO_PREFIX) else "edge",
         "rate_pct": _parse_int(settings.tts_rate, 0),
         "pitch_hz": _parse_int(settings.tts_pitch, 0),
     }
@@ -95,15 +134,14 @@ def current_params() -> dict:
 def normalize(voice: str | None = None,
               rate_pct: int | None = None,
               pitch_hz: int | None = None) -> tuple[str, str, str]:
-    """把滑块/入参归一化为 edge-tts 字符串；None 字段回落到当前默认。
+    """把滑块/入参归一化为音色 ID + edge 风格语速/音调字符串；None 字段回落到当前默认。
 
     非法音色或越界数值抛 ValueError，由路由转成 400。
     """
     cur = current_params()
 
     voice = (voice or cur["voice"]).strip()
-    if not _VOICE_RE.match(voice):
-        raise ValueError(f"不支持的音色 ID：{voice!r}")
+    split_voice(voice)  # 校验豆包/edge 音色格式
 
     if rate_pct is None:
         rate_pct = cur["rate_pct"]
@@ -151,9 +189,9 @@ def resolve_prosody(emotion: str | None = None,
     return voice, _signed(rate_value, "%"), _signed(pitch_value, "Hz")
 
 
-def _cache_path(clean: str, voice: str, rate: str, pitch: str) -> Path:
+def _cache_path(clean: str, voice: str, rate: str, pitch: str, emotion_key: str = "") -> Path:
     key = hashlib.sha1(
-        f"{voice}|{rate}|{pitch}|{clean}".encode("utf-8")
+        f"{voice}|{rate}|{pitch}|{emotion_key}|{clean}".encode("utf-8")
     ).hexdigest()[:16]
     return _TTS_DIR / f"{key}.mp3"
 
@@ -170,13 +208,17 @@ async def synthesize(text: str, *,
                      voice: str | None = None,
                      rate: str | None = None,
                      pitch: str | None = None,
-                     manual: bool = False) -> str | None:
+                     manual: bool = False,
+                     emotion: str | None = None,
+                     allow_fallback: bool = True) -> str | None:
     """合成语音，返回可访问的相对 URL（/static/tts/xxx.mp3）；失败返回 None。
 
-    manual=True 表示来自音色工坊的手动试听：绕过熔断且不累积失败计数，
-    避免用户调参时被后台网络抖动锁住几分钟。
+    - 音色带 doubao: 前缀走豆包语音 2.0，其余走 edge-tts；
+    - 豆包失败且 allow_fallback=True 时自动改用 edge 兜底音色；
+    - manual=True 表示来自音色工坊的手动试听：绕过熔断且不累积失败计数，
+      避免用户调参时被后台网络抖动锁住几分钟。
     """
-    global _fail_count, _disabled_until
+    global _fail_count, _disabled_until, _doubao_fail_count, _doubao_disabled_until
 
     if not settings.tts_enabled:
         return None
@@ -186,33 +228,85 @@ async def synthesize(text: str, *,
     voice = voice or settings.tts_voice
     rate = rate or settings.tts_rate
     pitch = pitch or settings.tts_pitch
+    provider, speaker = split_voice(voice)
 
     clean = clean_for_speech(text)
     if len(clean) < 2:
         return None
 
+    emotion_key = str(emotion or "").strip().lower() if provider == "doubao" else ""
     _TTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = _cache_path(clean, voice, rate, pitch)
+    path = _cache_path(clean, voice, rate, pitch, emotion_key)
 
     if not path.exists() or path.stat().st_size < 128:
         tmp_path = path.with_suffix(".part.mp3")
         try:
-            import edge_tts  # 延迟导入，没装包时不影响后端启动
+            if provider == "doubao":
+                if allow_fallback and time.time() < _doubao_disabled_until:
+                    raise RuntimeError("豆包语音冷却中（连续失败后暂时跳过）")
+                await asyncio.wait_for(
+                    tts_doubao.synthesize_to_file(
+                        clean,
+                        speaker,
+                        _parse_int(rate, 0),
+                        _parse_int(pitch, 0),
+                        tmp_path,
+                        emotion=emotion or None,
+                        api_key=settings.doubao_speech_api_key,
+                        timeout=float(settings.tts_doubao_timeout_sec),
+                    ),
+                    timeout=float(settings.tts_doubao_timeout_sec) + 2.0,
+                )
+            else:
+                import edge_tts  # 延迟导入，没装包时不影响后端启动
 
-            communicate = edge_tts.Communicate(
-                clean,
-                voice,
-                rate=rate,
-                pitch=pitch,
-            )
-            await asyncio.wait_for(
-                communicate.save(str(tmp_path)),
-                timeout=float(settings.tts_timeout_sec),
-            )
+                communicate = edge_tts.Communicate(
+                    clean,
+                    voice,
+                    rate=rate,
+                    pitch=pitch,
+                )
+                await asyncio.wait_for(
+                    communicate.save(str(tmp_path)),
+                    timeout=float(settings.tts_timeout_sec),
+                )
             if not tmp_path.exists() or tmp_path.stat().st_size < 128:
                 raise RuntimeError("tts output empty")
             tmp_path.replace(path)
+            if provider == "doubao":
+                _doubao_fail_count = 0
+            else:
+                _fail_count = 0
         except Exception as e:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+
+            if provider == "doubao":
+                # 只有真实播放路径（allow_fallback=True）才累计豆包熔断；
+                # 工坊里手动试听失败就直接报错，不偷偷换成 edge 声音。
+                if allow_fallback:
+                    _doubao_fail_count += 1
+                    if _doubao_fail_count >= _FAIL_LIMIT:
+                        _doubao_disabled_until = time.time() + _BREAK_SECONDS
+                        print(f"[tts] 豆包语音连续失败 {_doubao_fail_count} 次，"
+                              f"冷却 {_BREAK_SECONDS}s 改走 edge: {e}")
+                    else:
+                        print(f"[tts] 豆包语音合成失败（第 {_doubao_fail_count} 次）: {e}")
+                    return await synthesize(
+                        text,
+                        voice=settings.tts_fallback_voice,
+                        rate=rate,
+                        pitch=pitch,
+                        manual=manual,
+                        emotion=None,
+                        allow_fallback=True,
+                    )
+                print(f"[tts] 豆包语音试听失败: {e}")
+                return None
+
             if not manual:
                 _fail_count += 1
                 if _fail_count >= _FAIL_LIMIT:
@@ -222,15 +316,8 @@ async def synthesize(text: str, *,
                     print(f"[tts] 合成失败（第 {_fail_count} 次）: {e}")
             else:
                 print(f"[tts] 手动试听失败: {e}")
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:
-                pass
             return None
 
-    if not manual:
-        _fail_count = 0
     return f"/static/tts/{path.name}"
 
 
@@ -310,7 +397,11 @@ async def speak_reply(reply: str, emotion: str | None = None) -> str:
     try:
         voice, rate, pitch = resolve_prosody(emotion)
         relative = await synthesize(
-            reply, voice=voice, rate=rate, pitch=pitch
+            reply,
+            voice=voice,
+            rate=rate,
+            pitch=pitch,
+            emotion=emotion,
         )
         if not relative:
             return ""

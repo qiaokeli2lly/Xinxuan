@@ -5,6 +5,8 @@ import { LipSyncPlayer } from './lip-sync.js';
 import { ClickZones, TOUCH_REACTIONS } from './click-zones.js';
 import { TouchBubble } from './touch-bubble.js';
 import { TouchVoice } from './touch-voice.js';
+import { FxLayer } from './fx-layer.js';
+import { resolveOutfit } from './outfits.js';
 
 const bootStarted = performance.now();
 
@@ -58,6 +60,59 @@ const camera = new THREE.PerspectiveCamera(
 camera.position.set(0, 0.9, 3.4);
 camera.lookAt(0, 0.8, 0);
 
+// 查看视角：yaw 环绕角色，pitch 只允许小范围俯仰，避免转到裙底/头顶等异常角度。
+const VIEW_STORAGE_KEY = 'xinxuan.petView.v1';
+const VIEW_PITCH_MIN = -0.12;
+const VIEW_PITCH_MAX = 0.42;
+const viewRig = {
+  target: new THREE.Vector3(0, 0.8, 0),
+  radius: 2.67,
+  yaw: 0,
+  pitch: 0.01,
+};
+
+function clampViewPitch(value) {
+  return Math.max(VIEW_PITCH_MIN, Math.min(VIEW_PITCH_MAX, value));
+}
+
+function loadViewAngles() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY) || '{}');
+    if (Number.isFinite(saved.yaw)) viewRig.yaw = saved.yaw;
+    if (Number.isFinite(saved.pitch)) viewRig.pitch = clampViewPitch(saved.pitch);
+  } catch (_) { /* 本地存储不可用时使用默认视角 */ }
+}
+
+function applyViewRig() {
+  const cosPitch = Math.cos(viewRig.pitch);
+  camera.position.set(
+    viewRig.target.x + viewRig.radius * Math.sin(viewRig.yaw) * cosPitch,
+    viewRig.target.y + viewRig.radius * Math.sin(viewRig.pitch),
+    viewRig.target.z + viewRig.radius * Math.cos(viewRig.yaw) * cosPitch,
+  );
+  camera.lookAt(viewRig.target);
+  camera.updateMatrixWorld();
+}
+
+function saveViewAngles() {
+  try {
+    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify({
+      yaw: viewRig.yaw,
+      pitch: viewRig.pitch,
+    }));
+  } catch (_) { /* 持久化失败不影响本次旋转 */ }
+}
+
+function resetView() {
+  viewRig.yaw = 0;
+  viewRig.pitch = 0.01;
+  applyViewRig();
+  saveViewAngles();
+}
+
+loadViewAngles();
+applyViewRig();
+
 const hemi = new THREE.HemisphereLight(0xffffff, 0x445566, 2.0);
 scene.add(hemi);
 
@@ -96,6 +151,9 @@ lipSync.onError = () => {
   musicPlayer.setDuck(false);
   adapter.clearLip();
 };
+
+const fxLayer = new FxLayer(document.getElementById('fx-layer'));
+adapter.fxLayer = fxLayer;
 
 const clickZones = new ClickZones(adapter);
 const touchBubble = new TouchBubble(document.getElementById('touch-bubble'));
@@ -185,18 +243,50 @@ function isOpaqueAt(clientX, clientY) {
   return alphaPixel[3] > 12;
 }
 
-const pointer = { down: null, dragStarted: false };
+const pointer = {
+  down: null,
+  dragStarted: false,
+  windowDragStarted: false,
+  orbitActive: false,
+};
+let viewHintTimer = null;
+
+function showViewHint(text, duration = 1200) {
+  setStatus(text, true);
+  if (viewHintTimer) clearTimeout(viewHintTimer);
+  viewHintTimer = setTimeout(() => setStatus('', false), duration);
+}
 
 function endDrag() {
-  if (pointer.dragStarted) {
-    pointer.dragStarted = false;
-    api?.dragEnd?.();
-  }
+  if (pointer.windowDragStarted) api?.dragEnd?.();
+  pointer.dragStarted = false;
+  pointer.windowDragStarted = false;
+  pointer.orbitActive = false;
   pointer.down = null;
 }
 
 window.addEventListener('pointermove', (event) => {
   pointerMoves += 1;
+
+  if (pointer.down?.orbit) {
+    const dx = event.clientX - pointer.down.x;
+    const dy = event.clientY - pointer.down.y;
+    pointer.down.x = event.clientX;
+    pointer.down.y = event.clientY;
+
+    if (!pointer.dragStarted && Math.hypot(dx, dy) > 2) {
+      pointer.dragStarted = true;
+      pointer.orbitActive = true;
+    }
+    if (pointer.dragStarted) {
+      viewRig.yaw -= dx * 0.008;
+      viewRig.pitch = clampViewPitch(viewRig.pitch + dy * 0.0045);
+      applyViewRig();
+      showViewHint('旋转视角中 · 松开保存 · Alt+R 复位', 500);
+    }
+    return;
+  }
+
   const nx = (event.clientX / window.innerWidth) * 2 - 1;
   const ny = -((event.clientY / window.innerHeight) * 2 - 1);
   adapter.lookAt(nx, ny);
@@ -206,20 +296,11 @@ window.addEventListener('pointermove', (event) => {
     const dy = event.clientY - pointer.down.y;
     if (Math.hypot(dx, dy) > 4) {
       pointer.dragStarted = true;
+      pointer.windowDragStarted = true;
       dragStarts += 1;
       api?.dragStart?.();
     }
   }
-});
-
-window.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0) return;
-  const hit = clickZones.pick(event.clientX, event.clientY);
-  if (!hit) return;
-  try { canvas.setPointerCapture(event.pointerId); } catch (_) {}
-  pointer.down = { x: event.clientX, y: event.clientY, hit };
-  pointer.dragStarted = false;
-  adapter.noteInteraction();
 });
 
 // 点击部位 -> 语音情绪（L0 韵律偏移，需与后端 EMOTION_PROSODY 的 key 对应）。
@@ -259,17 +340,32 @@ window.addEventListener('pointerdown', (event) => {
     x: event.clientX,
     y: event.clientY,
     hit,
+    orbit: event.altKey,
     time: performance.now(),
     pointerType: event.pointerType || 'unknown',
   };
   pointer.dragStarted = false;
+  pointer.windowDragStarted = false;
+  pointer.orbitActive = false;
   adapter.noteInteraction();
+  if (event.altKey) showViewHint('Alt+拖拽旋转视角 · Alt+R 复位', 1800);
 });
 
 window.addEventListener('pointerup', (event) => {
   try { canvas.releasePointerCapture(event.pointerId); } catch (_) {}
   if (!pointer.down) return;
   const down = pointer.down;
+
+  if (down.orbit) {
+    const rotated = pointer.dragStarted;
+    endDrag();
+    if (rotated) {
+      saveViewAngles();
+      showViewHint('视角已保存 · Alt+R 复位', 1000);
+    }
+    return;
+  }
+
   pointer.down = null;
 
   if (pointer.dragStarted) {
@@ -312,12 +408,15 @@ window.addEventListener('blur', endDrag);
 api?.onCursor?.((pos) => {
   if (!pos) return;
   cursorSamples += 1;
-  const nx = (pos.x / window.innerWidth) * 2 - 1;
-  const ny = -((pos.y / window.innerHeight) * 2 - 1);
-  adapter.lookAt(nx, ny);
   const opaque = isOpaqueAt(pos.x, pos.y);
   lastOpaqueValue = opaque;
   api.reportOpaque?.(opaque);
+
+  // Alt+拖拽旋转时不要让视线跟随抢占镜头操作。
+  if (pointer.orbitActive) return;
+  const nx = (pos.x / window.innerWidth) * 2 - 1;
+  const ny = -((pos.y / window.innerHeight) * 2 - 1);
+  adapter.lookAt(nx, ny);
 });
 
 window.addEventListener('contextmenu', (event) => {
@@ -342,6 +441,20 @@ api?.onZoomChanged?.((z) => {
   if (zoomHintTimer) clearTimeout(zoomHintTimer);
   zoomHintTimer = setTimeout(() => setStatus('', false), 900);
 });
+
+function resetViewWithHint() {
+  resetView();
+  showViewHint('视角已复位', 900);
+}
+
+window.addEventListener('keydown', (event) => {
+  if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'r') {
+    event.preventDefault();
+    resetViewWithHint();
+  }
+});
+
+api?.onResetView?.(() => resetViewWithHint());
 
 function onResize() {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -440,14 +553,21 @@ async function boot() {
   try {
     setStatus('正在加载 VRM…');
     const config = await loadConfig();
+    const outfit = resolveOutfit({
+      modelName: config.modelName,
+      modelUrl: config.model,
+    });
+    console.log(`[VRM] outfit=${outfit.id} (${outfit.label})`);
     await adapter.load(config.model, {
       targetHeight: config.targetHeight ?? 1.55,
       profile: config.profileData || {},
+      outfit,
     });
 
     const h = adapter.height || 1.55;
-    camera.position.set(0, h * 0.55, h * 3.0);
-    camera.lookAt(0, h * 0.52, 0);
+    viewRig.target.set(0, h * 0.52, 0);
+    viewRig.radius = h * 3.0;
+    applyViewRig();
     camera.updateProjectionMatrix();
 
     perf.bootMs = Math.round(performance.now() - bootStarted);
@@ -492,6 +612,13 @@ window.pet = {
   playAction: (id) => adapter.playAction(id),
   touch: (zone) => triggerTouch(zone),
   zoomBy: (delta) => api?.zoomBy?.(delta),
+  resetView: resetViewWithHint,
+  setView: (yaw = 0, pitch = 0.01) => {
+    viewRig.yaw = Number(yaw) || 0;
+    viewRig.pitch = clampViewPitch(Number(pitch) || 0.01);
+    applyViewRig();
+    saveViewAngles();
+  },
   installAction: (recipe) => adapter.installRecipe(recipe),
   removeAction: (id) => adapter.removeRecipe(id),
   speak: (text) => adapter.speak(text),
@@ -526,7 +653,9 @@ window.pet = {
         [...adapter._actionActions.entries()].map(([id, entries]) => [id, entries.length]),
       ),
       hasIdle: Boolean(adapter._idleAction),
+      skeletalActionsEnabled: adapter.skeletalActionsEnabled,
       mixerTime: adapter._mixer?.time ?? null,
+      idleMotion: adapter.idleMotionDebug,
     },
     autonomousIdle: {
       enabled: adapter._autonomousEnabled,

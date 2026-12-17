@@ -84,10 +84,42 @@
       0%   { opacity: 0; transform: translate(-50%, -92%) scale(0.82); }
       100% { opacity: 1; transform: translate(-50%, -100%) scale(1); }
     }
+
+    /* 符号粒子层：不拦截鼠标，覆盖整个角色窗。 */
+    #fx-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 6;
+    }
+    .fx-item {
+      position: absolute;
+      transform: translate(-50%, 0);
+      font-weight: 700;
+      line-height: 1;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+      will-change: transform, opacity;
+      animation-name: fx-rise;
+      animation-timing-function: ease-out;
+      animation-fill-mode: forwards;
+      user-select: none;
+    }
+    .fx-heart { color: #ff7faa; }
+    .fx-note  { color: #b48bff; }
+    .fx-spark { color: #ffd76a; }
+    .fx-sweat { color: #7fc8ff; }
+    .fx-zzz   { color: #9ecbff; font-weight: 600; }
+    @keyframes fx-rise {
+      0%   { opacity: 0; transform: translate(-50%, 6px) scale(0.5); }
+      18%  { opacity: 1; transform: translate(-50%, -14px) scale(1.12); }
+      100% { opacity: 0; transform: translate(calc(-50% + var(--dx, 0px)), -132px) scale(0.96); }
+    }
   </style>
 </head>
 <body>
   <canvas id="stage"></canvas>
+  <div id="fx-layer"></div>
   <div id="touch-bubble" class="is-hidden"></div>
   <div id="status"></div>
   <script type="module" src="./bundle.js"></script>

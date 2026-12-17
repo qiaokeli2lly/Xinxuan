@@ -1,4 +1,4 @@
-# 心轩 · 3D 桌面具身智能体
+# 心玄 · 3D 桌面具身智能体
 
 一个 Windows 桌面宠物 Agent：**Electron 3D 角色窗 + Flutter 聊天壳 + FastAPI 后端**。角色常驻桌面，聊天、情绪、记忆和动作分别由独立层驱动；不是单个聊天窗口。
 
@@ -7,14 +7,14 @@
 ## 现在能做什么
 
 - **3D 角色窗**：480×720 透明、无边框、置顶、逐像素鼠标穿透、可拖动
-- **VRM 动作层**：26 个内置语义动作（含「偷看」「原地踏步」）+ 聊天里现编的 `custom_vrm_*` 动作（运行时热装，不重启角色窗）；动作之间 0.24 秒 crossfade；`dance / wave / greet / spin` 及 6 个滑稽动作带变体
+- **VRM 动作层**：23 个内置语义动作（含「偷看」）+ 8 个 DSL 生成的生活感动作 + 聊天里现编的 `custom_vrm_*` 动作（运行时热装，不重启角色窗）；动作之间 0.24 秒 crossfade；`dance / wave / greet / spin` 及 6 个滑稽动作带变体
 - **文字动作工坊**：聊天说「帮我编一个 XX」→ DeepSeek 生成 VRM 骨骼 recipe → 后端严格校验 → 装进 3D 预览；说「记住这个动作」落库，说「重做」换一版，说「算了」丢弃并卸载
-- **待机自主行为**：没有点击/聊天时，按“情绪 + 时段 + 随机间隔”从 `smile / nod / confused / greet / wave / shy / blow_heart / bow / spin / dance / peek / march` 里挑动作；普通状态约 4–8 秒轮一次，刚互动完约 1.5–3.5 秒后恢复，基础 idle 也提高了呼吸、摆胯和头部幅度，避免站着不动
+- **待机自主行为**：没有点击/聊天时，按“情绪 + 时段 + 随机间隔”从 `smile / nod / confused / greet / wave / shy / blow_heart / bow / spin / dance / peek` 里挑动作；普通状态约 4–8 秒轮一次，刚互动完约 1.5–3.5 秒后恢复，基础 idle 也提高了呼吸、摆胯和头部幅度，避免站着不动
 - **主动消息**：用户安静 8 分钟后开始积累说话欲望，约 20–30 分钟达到阈值；两次主动至少隔 35 分钟，0–7 点静默，避免刷屏。开口时会顺带做一个小动作（`peek / wave / smile / raise_hand`）
 - **动作质量**：54 根 humanoid 骨骼全量缓存；16 个站立动作带两骨脚部 IK + 脚掌朝向锁定；SpringBone 按 `Bust / Skirt / CoatSkirt / Hair / RabbitTail` 分组调参
 - **聊天壳**：Flutter 只保留聊天面板；3D 模式下默认收成 64×64 圆气泡（透明窗口、无矩形系统投影），点击展开 360×520 面板，气泡和面板都可独立拖动、位置持久化；气泡有呼吸漂浮、周期弹跳、悬停抬升和渐变流动动画
 - **表情包/图片素材库**：聊天输入栏「+」打开素材库；用户发出的图片自动存进 `data/media/images`，上传的表情包存进 `data/media/stickers`，可反复发送；图片仍走原有识图链路，最近保存的自定义表情名也会注入角色提示词，供她主动使用
-- **音乐点歌**：聊天面板的音乐按钮打开曲库（随机/选曲/停止/本地导入），也可在聊天里说「放首歌」「放首 霓虹泡泡」「我想听晚风电台」。打包版本地音乐目录为 `%AppData%\xinxuan-pet-char\music`，源码初始曲库在 `pet_char/music/`
+- **音乐点歌**：聊天面板的音乐按钮打开多源曲库（随机/选曲/停止/音量/删除文件/本地导入），也可在聊天里说「放首歌」「放首 霓虹泡泡」「我想听晚风电台」。内置曲库在 `pet_char/music/`，用户导入目录为 `%AppData%\xinxuan-pet-char\music`；外部目录（如 `E:\music`）通过 `music-sources.json` 或 `PET_MUSIC_DIRS` 直接引用，不复制原文件。删除歌曲会移入系统回收站。
 - **形象选择**：聊天窗 ☰ →「🧍 形象选择」，可添加/拖拽导入 `.vrm/.glb`、切换后自动重载、打开模型目录、恢复默认；用户模型在 `%AppData%\xinxuan-pet-char\models`
 - **语音韵律**：TTS 前自动做分句、句末语气标点、舞台提示清理与长句停顿整理；音色/语速/音调可在 ☰ →「音色工坊」调整
 - **桌面情境感知**：可选采样前台进程/窗口标题（敏感程序脱敏）与空闲状态，作为主动消息与聊天上下文，纯本机内存
@@ -64,7 +64,7 @@ pet_char/              Electron 3D 角色窗（three.js + VRM）
   renderer/            动作 recipe、动画 clip、VRM 适配、音乐特效
   profiles/            模型身高、basePose、SpringBone、表情别名
   assets/vrm/          VRM 模型
-  music/               曲库（内置 3 首自制循环，可丢自己的 mp3）
+  music/               内置曲库（3 首自制循环；外部音乐目录由 music-sources.json 配置）
 docs/                  文档、截图、历史归档（archive_YYYY-MM-DD）
 scripts/               自检与计划任务脚本
 start_pet.bat          一键启动

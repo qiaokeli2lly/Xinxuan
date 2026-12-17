@@ -5,6 +5,7 @@ const {
   screen,
   Tray,
   Menu,
+  dialog,
   globalShortcut,
   protocol,
   nativeImage,
@@ -15,6 +16,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const BUILTIN_RECIPES = require('./renderer/actions.json');
+const { createMusicLibrary } = require('./music-library');
 const ACTION_RECIPES = { ...BUILTIN_RECIPES };
 const BUILTIN_ACTION_IDS = new Set(Object.keys(BUILTIN_RECIPES));
 const ACTION_IDS = new Set(Object.keys(ACTION_RECIPES));
@@ -321,6 +323,61 @@ function servePetProtocol(request) {
     }
   }
 
+  // 多源音乐库：/music-lib/<id> 由 music-library 反查真实文件（userData 或
+  // E:\music 等外部目录），支持 Range；不把外部绝对路径交给静态文件服务。
+  if (url.pathname.startsWith('/music-lib/')) {
+    const musicId = decodeURIComponent(url.pathname.slice('/music-lib/'.length));
+    const item = musicLib().resolve(musicId);
+    if (!item) return new Response('not found', { status: 404 });
+
+    let buffer;
+    try {
+      buffer = fs.readFileSync(item.abs);
+    } catch (_) {
+      return new Response('read error', { status: 500 });
+    }
+
+    const musicHeaders = {
+      'content-type': item.mime,
+      'accept-ranges': 'bytes',
+      'cache-control': 'no-cache',
+    };
+    const range = request.headers.get('range');
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      let start = 0;
+      let end = buffer.length - 1;
+      if (match) {
+        if (match[1] === '' && match[2] !== '') {
+          const suffix = Number.parseInt(match[2], 10) || 0;
+          start = Math.max(0, buffer.length - suffix);
+        } else {
+          start = Number.parseInt(match[1], 10) || 0;
+          if (match[2]) end = Number.parseInt(match[2], 10);
+        }
+      }
+      end = Math.min(end, buffer.length - 1);
+      if (start > end || start >= buffer.length) {
+        return new Response('range not satisfiable', {
+          status: 416,
+          headers: { 'content-range': `bytes */${buffer.length}` },
+        });
+      }
+      return new Response(buffer.subarray(start, end + 1), {
+        status: 206,
+        headers: {
+          ...musicHeaders,
+          'content-range': `bytes ${start}-${end}/${buffer.length}`,
+          'content-length': String(end - start + 1),
+        },
+      });
+    }
+    return new Response(buffer, {
+      status: 200,
+      headers: { ...musicHeaders, 'content-length': String(buffer.length) },
+    });
+  }
+
   const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '');
   const filePath = path.join(ROOT, rel);
   const relative = path.relative(ROOT, filePath);
@@ -478,13 +535,53 @@ function zoomMenuTemplate() {
   ];
 }
 
+// 与聊天壳“退出整个桌宠”一致：二次确认后请后端统一结束 8010/8011、角色窗与
+// 聊天壳（core/services/system_control.py，等价 stop_pet.bat）；后端未运行或
+// 请求失败时，兜底只退出本角色窗，避免窗口残留。
+async function quitWholePet() {
+  if (!win || win.isDestroyed()) return;
+  const choice = await dialog.showMessageBox(win, {
+    type: 'question',
+    buttons: ['取消', '全部退出'],
+    defaultId: 1,
+    cancelId: 0,
+    title: '退出整个桌宠？',
+    message: '会同时关闭 3D 角色、聊天窗和本地后端。',
+    noLink: true,
+  });
+  if (choice.response !== 1) return;
+
+  isQuitting = true;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    await fetch(`${BACKEND_BASE}/system/quit`, {
+      method: 'POST',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+  } catch (_) {
+    // 后端不可达：直接走本进程退出兜底。
+  }
+
+  app.quit();
+  // 正常情况下后端 detached 脚本约 0.5s 后强杀本进程；若 app.quit 被拦截或
+  // 后端未杀到，900ms 后强制退出，保证右键退出一定生效。
+  setTimeout(() => {
+    try { app.exit(0); } catch (_) { /* 进程已在退出 */ }
+  }, 900);
+}
+
 // 右键人物时的轻量菜单：缩放是窗口级能力，菜单入口比“必须精准停在人物上滚轮”更易发现。
 function showPetContextMenu() {
   if (!win || win.isDestroyed()) return;
   const menu = Menu.buildFromTemplate([
     { label: '显示大小', submenu: zoomMenuTemplate() },
+    { label: '复位视角（Alt+R）', click: () => win?.webContents.send('pet-reset-view') },
     { type: 'separator' },
     { label: '显示 / 隐藏', click: toggleVisible },
+    { type: 'separator' },
+    { label: '退出整个桌宠', click: () => { void quitWholePet(); } },
   ]);
   menu.popup({ window: win });
 }
@@ -494,7 +591,7 @@ function createTray() {
   if (!fs.existsSync(iconPath)) return;
   const image = nativeImage.createFromPath(iconPath);
   tray = new Tray(image);
-  tray.setToolTip('心轩桌宠 · 3D 角色窗');
+  tray.setToolTip('玄宝桌宠 · 3D 角色窗');
 
   let autoStart = false;
   try {
@@ -556,9 +653,19 @@ function startStatePolling() {
 
 // ---------------- 音乐：本地曲库 ----------------
 // 免费/自制片段放 music/ 目录，manifest.json 记录标题与风格；用户也可以把自己的
-// mp3 丢进去，下次启动会自动出现在曲库里。
-const MUSIC_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.flac']);
+// mp3 丢进去，下次启动会自动出现在曲库里。外部文件夹（如 E:\music）由
+// music-library.js 读取 music-sources.json / PET_MUSIC_DIRS，直接引用、不复制。
 let currentMusic = null;
+let _musicLib = null;
+function musicLib() {
+  if (!_musicLib) {
+    _musicLib = createMusicLibrary({
+      userDataDir: app.getPath('userData'),
+      envDirs: process.env.PET_MUSIC_DIRS || '',
+    });
+  }
+  return _musicLib;
+}
 
 let _musicDir = '';
 function musicDir() {
@@ -594,37 +701,16 @@ function migrateLegacyMusic(targetDir) {
   }
 }
 
-function readMusicManifest() {
+function listMusicTracks() {
+  // 先触发旧程序目录 -> userData 的迁移，再由多源音乐库统一扫描
+  // （应用曲库 + music-sources.json / 环境变量中的外部文件夹）。
+  try { musicDir(); } catch (_) { /* userData 不可用时由库返回空 */ }
   try {
-    const raw = fs.readFileSync(path.join(musicDir(), 'manifest.json'), 'utf8');
-    const data = JSON.parse(raw);
-    return Array.isArray(data.tracks) ? data.tracks : [];
-  } catch (_) {
+    return musicLib().list();
+  } catch (err) {
+    console.warn('[music] list failed:', err?.message || err);
     return [];
   }
-}
-
-function listMusicTracks() {
-  const dir = musicDir();
-  let files = [];
-  try {
-    files = fs.readdirSync(dir).filter(
-      (f) => MUSIC_EXTS.has(path.extname(f).toLowerCase()));
-  } catch (_) {
-    files = [];
-  }
-  const manifest = readMusicManifest();
-  const byFile = new Map(manifest.map((t) => [String(t.file || ''), t]));
-  return files.map((file) => {
-    const meta = byFile.get(file) || {};
-    return {
-      file,
-      title: meta.title || path.basename(file, path.extname(file)),
-      style: meta.style || '',
-      bpm: meta.bpm || null,
-      danceEvery: meta.danceEvery || null,
-    };
-  });
 }
 
 function pickMusicTrack(query) {
@@ -642,7 +728,10 @@ function pickMusicTrack(query) {
 
 function playMusic(track) {
   if (!track || !win || win.isDestroyed()) return null;
-  const url = `pet://app/music/${encodeURIComponent(track.file)}`;
+  // 统一走音乐库 id 解析：内置文件在 userData/music，外部歌在 E:\music 等目录，
+  // 由 pet 协议的 /music-lib/<id> 分支读文件并支持 Range。
+  const musicId = track.id || track.file;
+  const url = `pet://app/music-lib/${encodeURIComponent(musicId)}`;
   currentMusic = { ...track, url, startedAt: Date.now() };
   win.webContents.send('pet-music-play', currentMusic);
   return currentMusic;
@@ -786,6 +875,26 @@ function startControlServer() {
       return;
     }
 
+    // 显式显示/隐藏/切换角色窗。托盘“隐藏”或被关闭按钮隐藏后，
+    // 启动脚本和聊天壳都可以用它把角色窗召回，不必杀进程重启。
+    if (req.method === 'POST' && (url.pathname === '/window/show'
+        || url.pathname === '/window/hide'
+        || url.pathname === '/window/toggle')) {
+      const action = url.pathname.slice('/window/'.length);
+      try {
+        if (action === 'show' || (action === 'toggle' && !win.isVisible())) {
+          ensureOnScreen();
+          win.showInactive();
+        } else {
+          win.hide();
+        }
+        send(200, { ok: true, visible: win.isVisible(), bounds: win.getBounds() });
+      } catch (err) {
+        send(500, { ok: false, error: String(err.message || err) });
+      }
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/debug') {
       try {
         const data = await win.webContents.executeJavaScript('window.pet && window.pet.debug()');
@@ -843,8 +952,18 @@ function startControlServer() {
 
     if (req.method === 'GET' && url.pathname === '/music/dir') {
       let dir = '';
-      try { dir = musicDir(); } catch (_) {}
-      send(200, { ok: Boolean(dir), dir });
+      let sources = [];
+      try {
+        dir = musicDir();
+        sources = musicLib().listSources().map((s) => ({
+          id: s.id,
+          label: s.label,
+          dir: s.dir,
+          builtin: s.builtin,
+          exists: s.exists,
+        }));
+      } catch (_) {}
+      send(200, { ok: Boolean(dir), dir, sources });
       return;
     }
 
@@ -864,6 +983,36 @@ function startControlServer() {
     if (req.method === 'POST' && url.pathname === '/music/stop') {
       stopMusic();
       send(200, { ok: true, playing: null });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/music/delete') {
+      const body = await readBody(req);
+      const musicId = String(body.id || body.file || '');
+      if (body.confirm !== true) {
+        send(400, { ok: false, error: 'confirmation_required' });
+        return;
+      }
+      const item = musicLib().resolve(musicId);
+      if (!item) {
+        send(404, { ok: false, error: 'track_not_found' });
+        return;
+      }
+
+      // 正在播放的文件先停止，等音频释放后再移入回收站，避免 Windows 文件占用。
+      if (currentMusic && (currentMusic.id === musicId || currentMusic.file === musicId)) {
+        stopMusic();
+        await new Promise((resolve) => setTimeout(resolve, 650));
+      }
+
+      try {
+        // shell.trashItem 是“移入回收站”，用户可在资源管理器里还原；不做永久删除。
+        await shell.trashItem(item.abs);
+        send(200, { ok: true, id: musicId, trashed: true });
+      } catch (err) {
+        console.warn('[music] delete failed:', err?.message || err);
+        send(500, { ok: false, error: 'delete_failed', detail: String(err?.message || err) });
+      }
       return;
     }
 
@@ -926,7 +1075,7 @@ function startControlServer() {
       const tracks = listMusicTracks();
       if (!tracks.length) {
         send(404, { ok: false, error: 'music_empty',
-          hint: '把 mp3/wav 放到 pet_char/music 目录' });
+          hint: '在音乐面板添加歌曲，或把 mp3 放入音乐文件夹' });
         return;
       }
       const currentFile = currentMusic ? currentMusic.file : null;

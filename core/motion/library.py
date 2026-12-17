@@ -15,8 +15,6 @@ _NAME_TO_ID = {
     "问好": "greet",
     "下蹲": "squat",
     "蹲下": "squat",
-    "高抬腿": "high_knee",
-    "抬腿": "high_knee",
     "弯腰": "bow",
     "鞠躬": "bow",
     "转身": "spin",
@@ -183,11 +181,6 @@ def build_library():
     lib["squat"] = ParamPrimitive("squat", 1.6, priority=10, tracks=[
         ParamTrack("ParamBodyAngleX", [Keyframe(0.0, 0.0), Keyframe(0.35, 8.0), Keyframe(1.1, 8.0), Keyframe(1.6, 0.0)], "add"),
         ParamTrack("ParamAngleX", [Keyframe(0.0, 0.0), Keyframe(0.35, -6.0), Keyframe(1.1, -6.0), Keyframe(1.6, 0.0)], "add"),
-    ])
-    # 高抬腿：半身回退通道用身体侧倾 + 头部摆动示意；3D 由 high_knee 负责。
-    lib["high_knee"] = ParamPrimitive("high_knee", 1.4, priority=10, tracks=[
-        ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, 6.0), Keyframe(0.8, -6.0), Keyframe(1.4, 0.0)], "add"),
-        ParamTrack("ParamAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.3, -5.0), Keyframe(0.8, 5.0), Keyframe(1.4, 0.0)], "add"),
     ])
     # 飞吻：眨眼 + 歪头 + 撅嘴
     lib["blow_kiss"] = CompositePrimitive("blow_kiss", [

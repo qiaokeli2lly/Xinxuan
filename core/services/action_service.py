@@ -149,7 +149,6 @@ _DISPLAY_NAMES = {
     "blow_heart": "比心",
     "bow": "鞠躬",
     "squat": "下蹲",
-    "high_knee": "高抬腿",
     "blow_kiss": "飞吻",
     "hug": "拥抱",
     "salute": "敬礼",
@@ -179,7 +178,6 @@ _TRIGGER_WORDS = {
     "blow_heart": ("比心", "比个心", "比心心", "爱心"),
     "bow": ("鞠躬", "鞠个躬", "弯腰"),
     "squat": ("下蹲", "蹲下", "蹲一蹲", "蹲个"),
-    "high_knee": ("高抬腿", "抬腿", "高抬", "抬个腿"),
     "blow_kiss": ("飞吻", "飞个吻", "亲一个", "么么哒"),
     "hug": ("拥抱", "抱抱", "抱一个", "要抱抱"),
     "salute": ("敬礼", "敬个礼", "立正"),
@@ -318,11 +316,9 @@ def _guard_composable_name(action_id: str, source: str) -> str | None:
 # 由 3D 渲染层直接播放同名配方。名字与触发词在这里单列，避免污染语义标准。
 VRM_ONLY_ACTIONS: dict[str, str] = {
     "peek": "偷看",
-    "march": "原地踏步",
 }
 VRM_ONLY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "peek": ("偷看", "偷偷看", "瞄一眼", "瞄一下", "探头"),
-    "march": ("原地踏步", "踏步", "踏步走", "踏步走两步"),
 }
 
 
@@ -335,7 +331,7 @@ def vrm_only_timeline(action_id: str) -> dict:
     return {
         "action_id": action_id,
         "action_name": VRM_ONLY_ACTIONS.get(action_id, action_id),
-        "duration": 4.0 if action_id == "march" else 3.0,
+        "duration": 3.0,
     }
 
 

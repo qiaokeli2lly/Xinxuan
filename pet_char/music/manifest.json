@@ -5,22 +5,19 @@
       "file": "neon_bubbles.wav",
       "title": "霓虹泡泡",
       "style": "city pop",
-      "bpm": 96,
-      "danceEvery": 9
+      "bpm": 96
     },
     {
       "file": "pixel_heartbeat.wav",
       "title": "像素心跳",
       "style": "chiptune pop",
-      "bpm": 132,
-      "danceEvery": 7
+      "bpm": 132
     },
     {
       "file": "night_breeze_radio.wav",
       "title": "晚风电台",
       "style": "lo-fi",
-      "bpm": 76,
-      "danceEvery": 11
+      "bpm": 76
     }
   ]
 }

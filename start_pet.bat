@@ -1,29 +1,29 @@
 @echo off
-chcp 65001 >nul
-title å°è½©æ¡Œå® ä¸€é”®å¯åŠ¨å™¨ï¼ˆ3Dï¼‰
+chcp 936 >nul
+title ´ò¿ªÐþ±¦×À³è
 setlocal enabledelayedexpansion
 
-rem ===== è·¯å¾„å…¨éƒ¨ç›¸å¯¹è„šæœ¬ä½ç½®ï¼Œæ¢ç›®å½•/æ¢æœºå™¨ä¸ç”¨æ”¹ =====
+rem ===== Â·¾¶È«²¿Ïà¶Ô½Å±¾Î»ÖÃ£¬»»Ä¿Â¼/»»»úÆ÷²»ÓÃ¸Ä =====
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "CORE=%ROOT%\core"
 set "PET=%ROOT%\pet_char"
 set "SHELL_EXE=%ROOT%\shell\build\windows\x64\runner\Debug\xinxuan_pet.exe"
+set "ERR="
 
 if not exist "%ROOT%\tmp" mkdir "%ROOT%\tmp"
 set "LOG=%ROOT%\tmp\start_pet.log"
-
 > "%LOG%" echo [%DATE% %TIME%] start
 >> "%LOG%" echo ROOT=%ROOT%
 
-rem ===== Pythonï¼šä¼˜å…ˆé¡¹ç›®è™šæ‹ŸçŽ¯å¢ƒï¼Œå…¶æ¬¡ç³»ç»Ÿ python =====
+rem ===== Python£ºÓÅÏÈÏîÄ¿ÐéÄâ»·¾³£¬Æä´ÎÏµÍ³ python =====
 set "PYTHON_BIN=%CORE%\.venv\Scripts\python.exe"
-if not exist "%PYTHON_BIN%" (
-  where python >nul 2>nul && set "PYTHON_BIN=python"
-)
+if exist "%PYTHON_BIN%" goto python_ready
+where python >nul 2>nul && set "PYTHON_BIN=python"
+:python_ready
 >> "%LOG%" echo PYTHON_BIN=%PYTHON_BIN%
 
-rem ===== Flutterï¼šçŽ¯å¢ƒå˜é‡ ^> PATH ^> é¡¹ç›®çˆ¶ç›®å½•å¸¸è§ä½ç½® ^> æ—§å›ºå®šè·¯å¾„ =====
+rem ===== Flutter£ºPATH > ÏîÄ¿¸¸Ä¿Â¼³£¼ûÎ»ÖÃ > ¾É¹Ì¶¨Â·¾¶ =====
 if not defined FLUTTER_BIN (
   where flutter >nul 2>nul && set "FLUTTER_BIN=flutter"
 )
@@ -36,67 +36,92 @@ if not defined FLUTTER_BIN (
 >> "%LOG%" echo FLUTTER_BIN=%FLUTTER_BIN%
 
 echo ========================================
-echo   1. æ­£åœ¨å¯åŠ¨åŽç«¯æœåŠ¡ (Port: 8010)...
+echo   1. ºó¶Ë·þÎñ (Port 8010)
 echo ========================================
 powershell -NoProfile -Command "try { Invoke-RestMethod -Uri 'http://127.0.0.1:8010/state/panel' -TimeoutSec 1 | Out-Null; exit 0 } catch { exit 1 }"
 if not errorlevel 1 (
-  echo æ£€æµ‹åˆ°åŽç«¯å·²åœ¨è¿è¡Œï¼Œè·³è¿‡é‡å¤å¯åŠ¨ã€‚
-  >> "%LOG%" echo backend already running, skip
+  echo [Ìø¹ý] ºó¶ËÒÑÔÚÔËÐÐ
+  >> "%LOG%" echo backend already running
   goto backend_ready
 )
-if not exist "%PYTHON_BIN%" (
-  echo [é”™è¯¯] æ‰¾ä¸åˆ° Pythonï¼Œè¯·å…ˆåˆ›å»º core\.venv æˆ–å®‰è£… Pythonã€‚
-  >> "%LOG%" echo python not found
+if not exist "%PYTHON_BIN%" if /I not "%PYTHON_BIN%"=="python" (
+  echo [´íÎó] ÕÒ²»µ½ Python£¬ÇëÏÈ´´½¨ core\.venv »ò°²×° Python¡£
+  set "ERR=1"
   goto char_start
 )
 powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '%PYTHON_BIN%' -ArgumentList '-m','uvicorn','main:app','--host','127.0.0.1','--port','8010' -WorkingDirectory '%CORE%' -WindowStyle Hidden"
 >> "%LOG%" echo backend start sent
+echo [Æô¶¯] ÕýÔÚÀ­Æðºó¶Ë...
 
 :backend_ready
-echo ç­‰å¾…åŽç«¯å‡†å¤‡å°±ç»ª...
 powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 60;$i++){ try { Invoke-RestMethod -Uri 'http://127.0.0.1:8010/state/panel' -TimeoutSec 1 | Out-Null; $ok=$true; break } catch { Start-Sleep -Milliseconds 500 } }; if(-not $ok){ exit 1 }"
 if errorlevel 1 (
-  echo [è­¦å‘Š] åŽç«¯æœªåœ¨é¢„æœŸæ—¶é—´å†…å°±ç»ªï¼Œç»§ç»­å¯åŠ¨è§’è‰²çª—...
+  echo [¾¯¸æ] ºó¶ËÎ´ÔÚÔ¤ÆÚÊ±¼äÄÚ¾ÍÐ÷
   >> "%LOG%" echo backend not ready
+  set "ERR=1"
 )
 
 :char_start
 echo ========================================
-echo   2. æ­£åœ¨å¯åŠ¨ 3D è§’è‰²çª— (Port: 8011)...
+echo   2. 3D ½ÇÉ«´° (Port 8011)
 echo ========================================
-powershell -NoProfile -Command "try { Invoke-RestMethod -Uri 'http://127.0.0.1:8011/health' -TimeoutSec 1 | Out-Null; exit 0 } catch { exit 1 }"
-if not errorlevel 1 (
-  echo æ£€æµ‹åˆ°è§’è‰²çª—å·²åœ¨è¿è¡Œï¼Œè·³è¿‡é‡å¤å¯åŠ¨ã€‚
-  >> "%LOG%" echo pet already running, skip
+rem 0=ÒÑÔËÐÐÇÒ¿É¼û  1=Ã»ÔËÐÐ  2=ÔÚÔËÐÐµ«´°¿Ú±»Òþ²Ø
+powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8011/health' -TimeoutSec 1; if ($h.visible -eq $false) { exit 2 } else { exit 0 } } catch { exit 1 }"
+set "PET_STATE=!errorlevel!"
+
+if "!PET_STATE!"=="0" (
+  echo [Ìø¹ý] ½ÇÉ«´°ÒÑÔÚÔËÐÐ
+  >> "%LOG%" echo pet already running and visible
   goto char_ready
 )
+
+if "!PET_STATE!"=="1" goto pet_launch
+
+rem --- ÔÚÔËÐÐµ«¿´²»¼û£ºÏÈÇëËü×Ô¼ºÏÔÊ¾£¬¾É°æ±¾Ã»ÓÐ¸Ã½Ó¿ÚÔòÖØÆô ---
+echo [ÐÞ¸´] ½ÇÉ«´°ÔÚºóÌ¨Òþ²Ø£¬ÕýÔÚÖØÐÂÏÔÊ¾...
+>> "%LOG%" echo pet hidden, try show
+powershell -NoProfile -Command "try { Invoke-RestMethod -Method POST -Uri 'http://127.0.0.1:8011/window/show' -TimeoutSec 2 | Out-Null } catch { exit 1 }"
+powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8011/health' -TimeoutSec 2; if ($h.visible -eq $true) { exit 0 } else { exit 1 } } catch { exit 1 }"
+if not errorlevel 1 (
+  echo [Íê³É] ½ÇÉ«´°ÒÑÏÔÊ¾
+  >> "%LOG%" echo pet shown by endpoint
+  goto char_ready
+)
+echo [ÐÞ¸´] ¸Ã°æ±¾²»Ö§³ÖÔ¶³ÌÏÔÊ¾£¬¸ÄÎªÖØÆô½ÇÉ«´°...
+>> "%LOG%" echo restart hidden pet
+powershell -NoProfile -Command "$ids=@(Get-NetTCPConnection -LocalPort 8011 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique); foreach($pid in $ids){ Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue }; Get-Process XinxuanPetChar -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
+ping -n 3 127.0.0.1 >nul
+
+:pet_launch
 if exist "%PET%\dist\XinxuanPetChar\XinxuanPetChar.exe" goto pet_portable
 goto pet_npm
 
 :pet_portable
 start "" /D "%PET%" "%PET%\dist\XinxuanPetChar\XinxuanPetChar.exe"
 >> "%LOG%" echo pet_char portable start sent
+echo [Æô¶¯] ÕýÔÚÀ­Æð½ÇÉ«´°...
 goto char_ready
 
 :pet_npm
 start "Pet Char 3D" /D "%PET%" cmd /k "npm start"
 >> "%LOG%" echo pet_char npm start sent
+echo [Æô¶¯] ÕýÔÚÓÃ npm start À­Æð½ÇÉ«´°...
 
 :char_ready
-echo ç­‰å¾…è§’è‰²çª—å‡†å¤‡å°±ç»ª...
 powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 60;$i++){ try { Invoke-RestMethod -Uri 'http://127.0.0.1:8011/health' -TimeoutSec 1 | Out-Null; $ok=$true; break } catch { Start-Sleep -Milliseconds 500 } }; if(-not $ok){ exit 1 }"
 if errorlevel 1 (
-  echo [è­¦å‘Š] è§’è‰²çª—æœªåœ¨é¢„æœŸæ—¶é—´å†…å°±ç»ªï¼Œç»§ç»­å¯åŠ¨èŠå¤©å£³...
+  echo [¾¯¸æ] ½ÇÉ«´°Î´ÔÚÔ¤ÆÚÊ±¼äÄÚ¾ÍÐ÷
   >> "%LOG%" echo pet_char not ready
+  set "ERR=1"
 )
 
 echo ========================================
-echo   3. æ­£åœ¨å¯åŠ¨èŠå¤©å£³...
+echo   3. ÁÄÌì¿Ç
 echo ========================================
 powershell -NoProfile -Command "if (Get-Process xinxuan_pet -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"
 if not errorlevel 1 (
-  echo æ£€æµ‹åˆ°èŠå¤©å£³å·²åœ¨è¿è¡Œï¼Œè·³è¿‡é‡å¤å¯åŠ¨ã€‚
-  >> "%LOG%" echo shell already running, skip
+  echo [Ìø¹ý] ÁÄÌì¿ÇÒÑÔÚÔËÐÐ
+  >> "%LOG%" echo shell already running
   goto shell_done
 )
 if exist "%SHELL_EXE%" goto shell_built
@@ -105,23 +130,30 @@ goto shell_flutter
 :shell_built
 start "" /D "%ROOT%\shell\build\windows\x64\runner\Debug" "%SHELL_EXE%"
 >> "%LOG%" echo chat shell built exe start sent
+echo [Æô¶¯] ÕýÔÚÀ­ÆðÁÄÌì¿Ç...
 goto shell_done
 
 :shell_flutter
 if not defined FLUTTER_BIN (
-  echo [è­¦å‘Š] æ‰¾ä¸åˆ° Flutterï¼Œä¸”æ²¡æœ‰å·²æž„å»ºçš„ xinxuan_pet.exeã€‚
-  echo        è¯·å®‰è£… Flutterï¼Œæˆ–å…ˆåœ¨ shell ç›®å½•æ‰§è¡Œ flutter build windowsã€‚
+  echo [¾¯¸æ] ÕÒ²»µ½ Flutter£¬ÇÒÃ»ÓÐÒÑ¹¹½¨µÄ xinxuan_pet.exe¡£
   >> "%LOG%" echo flutter not found and no built exe
+  set "ERR=1"
   goto shell_done
 )
 start "Chat Shell" /D "%ROOT%\shell" cmd /k "%FLUTTER_BIN% run -d windows"
 >> "%LOG%" echo flutter start sent
+echo [Æô¶¯] ÕýÔÚÓÃ flutter run À­ÆðÁÄÌì¿Ç...
 
 :shell_done
 echo ========================================
-echo å¯åŠ¨æµç¨‹ç»“æŸï¼šåŽç«¯ 8010ã€è§’è‰²çª— 8011ã€èŠå¤©å£³ã€‚
-echo å…³é—­è¯·è¿è¡Œ stop_pet.bat æˆ–æ¡Œé¢â€œå…³é—­å°è½©æ¡Œå® â€ã€‚
-echo æ—¥å¿—ï¼š%LOG%
-echo ========================================
-ping -n 4 127.0.0.1 >nul
+if defined ERR (
+  echo Æô¶¯¹ý³ÌÖÐÓÐ²½ÖèÎ´³É¹¦£¬Çë²é¿´ÈÕÖ¾£º
+  echo   %LOG%
+  echo.
+  pause
+) else (
+  echo Ðþ±¦ÒÑ¾ÍÐ÷£¨ºó¶Ë 8010 / ½ÇÉ«´° 8011 / ÁÄÌì¿Ç£©
+  echo ¹Ø±ÕÇëÓÃ×ÀÃæ¡°¹Ø±ÕÐþ±¦×À³è¡±¡£
+  ping -n 3 127.0.0.1 >nul
+)
 exit /b 0

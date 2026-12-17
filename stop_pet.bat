@@ -1,8 +1,17 @@
 @echo off
-chcp 65001 >nul
-title å…³é—­å°è½©æ¡Œå® 
+chcp 936 >nul
+title ¹Ø±ÕÐþ±¦×À³è
+setlocal
 
-echo æ­£åœ¨å…³é—­å°è½©ï¼ˆ3D è§’è‰²çª— / èŠå¤©å£³ / åŽç«¯ï¼‰...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ids = @(Get-NetTCPConnection -LocalPort 8010,8011 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique); foreach ($procId in $ids) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }; Get-Process xinxuan_pet,XinxuanPetChar -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
-echo å·²å…³é—­ã€‚è¿™ä¸ªçª—å£ 2 ç§’åŽè‡ªåŠ¨æ¶ˆå¤±ã€‚
+echo ÕýÔÚ¹Ø±ÕÐþ±¦£¨½ÇÉ«´° / ÁÄÌì¿Ç / ºó¶Ë£©...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0stop_pet.ps1"
+if errorlevel 1 (
+  echo.
+  echo [ÌáÊ¾] ÈÔÓÐ½ø³ÌÕ¼ÓÃ¶Ë¿Ú£¬¿ÉÉÔµÈÔÙµãÒ»´Î£¬»òÔÚÈÎÎñ¹ÜÀíÆ÷Àï½áÊø xinxuan_pet / XinxuanPetChar¡£
+  pause
+  exit /b 1
+)
+
+echo ÒÑ¹Ø±Õ£¬´°¿Ú 2 Ãëºó×Ô¶¯ÏûÊ§¡£
 ping -n 3 127.0.0.1 >nul
+exit /b 0

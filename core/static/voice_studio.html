@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>心轩 · 音色工坊</title>
+<title>心玄 · 音色工坊</title>
 <style>
   :root {
     --pink: #ff8fb8;
@@ -117,12 +117,13 @@
 </head>
 <body>
   <div class="card">
-    <h1>🎙️ 心轩音色工坊</h1>
+    <h1>🎙️ 心玄音色工坊</h1>
     <p class="sub">拖一拖、点试听，满意后“设为默认”，聊天和点击台词会立刻换新声音。</p>
 
     <label class="field">
       <div class="label-row"><span>音色</span></div>
       <select id="voice"></select>
+      <div class="hint" id="voiceHint"></div>
     </label>
 
     <label class="field">
@@ -164,7 +165,7 @@
 
     <div class="btns">
       <button class="primary" id="previewBtn">▶ 浏览器试听</button>
-      <button class="ghost" id="broadcastBtn">📡 让心轩念</button>
+      <button class="ghost" id="broadcastBtn">📡 让玄宝念</button>
       <button class="save" id="saveBtn">💾 设为默认</button>
     </div>
 
@@ -176,6 +177,24 @@
 const $ = (id) => document.getElementById(id);
 let audio = null;
 let voices = [];
+let doubaoAvailable = true;
+
+function isDoubaoVoice(id) { return String(id || "").startsWith("doubao:"); }
+function voiceLabel(id) {
+  const v = voices.find((x) => x.id === id);
+  return v ? `${v.name}（${v.tag}）` : (id || "");
+}
+function syncVoiceHint() {
+  const id = $("voice").value || "";
+  if (isDoubaoVoice(id)) {
+    $("voiceHint").textContent = doubaoAvailable
+      ? "豆包语音 2.0：支持情绪语气，音调按 240Hz 基准换算成半音；余额/额度用尽时角色会静默回落 edge，工坊试听则直接报错。"
+      : "未检测到 Speech-API-KEY 环境变量：豆包音色暂时不可用（请重设环境变量或重启后端）。";
+  } else {
+    $("voiceHint").textContent = "edge-tts 免费通道：语速用百分比、音调用 Hz，不支持情绪语气指令。";
+  }
+}
+$("voice").addEventListener("change", syncVoiceHint);
 
 function rateHint(v) {
   if (v <= -12) return "偏慢，温柔絮语";
@@ -211,6 +230,7 @@ async function loadOptions() {
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
     voices = data.voices || [];
+    doubaoAvailable = data.doubao_available !== false;
     const cur = data.current || {};
     $("voice").innerHTML = voices.map((v) =>
       `<option value="${v.id}">${v.name} · ${v.tag}</option>`).join("");
@@ -218,10 +238,11 @@ async function loadOptions() {
     if (typeof cur.rate_pct === "number") $("rate").value = cur.rate_pct;
     if (typeof cur.pitch_hz === "number") $("pitch").value = cur.pitch_hz;
     $("current").textContent =
-      `当前默认：${cur.voice || ""}  ${cur.rate_pct ?? 0}%  ${cur.pitch_hz ?? 0}Hz`;
+      `当前默认：${voiceLabel(cur.voice)}  ${cur.rate_pct ?? 0}%  ${cur.pitch_hz ?? 0}Hz`;
+    syncVoiceHint();
     syncLabels();
   } catch (e) {
-    setStatus("err", "连不上后端（8010），请确认心轩已启动。" + e);
+    setStatus("err", "连不上后端（8010），请确认玄宝已启动。" + e);
   }
 }
 
@@ -234,6 +255,8 @@ function payload(broadcast) {
     pitch_hz: Number($("pitch").value),
     ...(emotion ? { emotion } : {}),
     broadcast: !!broadcast,
+    // 工坊试听不走 edge 兜底，豆包失败时如实提示，避免把兜底声当成豆包音色。
+    fallback: false,
   };
 }
 
@@ -245,7 +268,7 @@ async function synthesize(broadcast) {
   }
   const btn = broadcast ? $("broadcastBtn") : $("previewBtn");
   btn.disabled = true;
-  setStatus("", broadcast ? "正在让心轩念…" : "正在合成…");
+  setStatus("", broadcast ? "正在让玄宝念…" : "正在合成…");
   try {
     const resp = await fetch("/tts/synthesize", {
       method: "POST",
@@ -257,7 +280,7 @@ async function synthesize(broadcast) {
       setStatus("err", "合成失败：" + (data.detail || data.reason || resp.status));
       return null;
     }
-    setStatus("ok", broadcast ? "已推送给心轩，看她的口型～" : "试听已就绪。");
+    setStatus("ok", broadcast ? "已推送给玄宝，看她的口型～" : "试听已就绪。");
     return data.url;
   } catch (e) {
     setStatus("err", "请求失败：" + e);
@@ -298,7 +321,7 @@ $("saveBtn").addEventListener("click", async () => {
     }
     const c = data.current;
     $("current").textContent =
-      `当前默认：${c.voice}  ${c.rate_pct}%  ${c.pitch_hz}Hz（已写入配置，重启也保留）`;
+      `当前默认：${voiceLabel(c.voice)}  ${c.rate_pct}%  ${c.pitch_hz}Hz（已写入配置，重启也保留）`;
     setStatus("ok", "已设为默认，后续聊天和点击台词立即使用新音色。");
   } catch (e) {
     setStatus("err", "保存失败：" + e);

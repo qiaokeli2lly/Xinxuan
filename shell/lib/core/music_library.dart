@@ -34,6 +34,8 @@ class MusicLibrary {
     'ogg',
     'm4a',
     'flac',
+    'aac',
+    'opus',
   };
 
   Future<String?> directory() => _bridge.musicDir();

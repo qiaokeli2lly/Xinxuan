@@ -8,7 +8,7 @@ const DIST = path.join(ROOT, 'dist');
 const OUT = path.join(DIST, 'XinxuanPetChar');
 const ELECTRON_DIST = path.dirname(require('electron'));
 
-const APP_FILES = ['main.js', 'model-library.js', 'preload.js', 'renderer', 'profiles', 'assets', 'models.json', 'package.json', 'music'];
+const APP_FILES = ['main.js', 'model-library.js', 'music-library.js', 'preload.js', 'renderer', 'profiles', 'assets', 'models.json', 'package.json', 'music'];
 
 // 便携版只带 models.json 指向的当前模型 + placeholder，避免把 maid/modelone 等
 // 未使用模型一起塞进 200MB+ 的包里。源文件仍保留在 assets/vrm/，方便随时切换。
@@ -72,6 +72,24 @@ for (const name of APP_FILES) {
     copy(src, dest);
   }
 }
+
+// 打包后自检：main.js 里的每个相对 require 都必须能在 appDir 解析到，
+// 避免“打包成功但启动即 MODULE_NOT_FOUND”。
+function verifyLocalRequires() {
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const specs = [...mainSrc.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)].map((m) => m[1]);
+  const missing = [];
+  for (const spec of specs) {
+    const base = path.join(appDir, spec);
+    const candidates = [base, `${base}.js`, `${base}.json`, path.join(base, 'index.js')];
+    if (!candidates.some((p) => fs.existsSync(p))) missing.push(spec);
+  }
+  if (missing.length) {
+    throw new Error(`[pack] 以下本地模块未打进 resources/app: ${missing.join(', ')}`);
+  }
+  console.log(`[pack] local require check ok (${specs.length} modules)`);
+}
+verifyLocalRequires();
 
 // 便携版只需要 main 入口，去掉开发脚本和打包配置，避免误触发。
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));

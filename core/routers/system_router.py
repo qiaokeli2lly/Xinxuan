@@ -30,7 +30,7 @@ async def quit_pet(request: Request):
 
     # 响应先返回，detached 脚本延迟半秒再杀进程（含后端自身）。
     system_control.shutdown_pet()
-    return {"ok": True, "message": "正在关闭心轩桌宠…"}
+    return {"ok": True, "message": "正在关闭玄宝桌宠…"}
 
 
 @router.post("/backup")

@@ -1,4 +1,4 @@
-# 心轩提交前自检：Python 编译 + Electron 主进程语法 + Flutter 静态分析。
+﻿# 心玄提交前自检：Python 编译 + Electron 主进程语法 + Flutter 静态分析。
 # 用法：在项目根目录执行  powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 #       加 -SkipFlutter 可跳过较慢的 flutter analyze。
 param(

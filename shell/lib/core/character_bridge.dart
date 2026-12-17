@@ -19,7 +19,7 @@ class PetCharBridge {
 
   final int port;
 
-  /// 与 pet_char/renderer/actions.json 一致的 26 个内置动作。
+  /// 与 pet_char/renderer/actions.json 一致的内置动作。
   static const Set<String> supportedActions = {
     'nod',
     'shake_head',
@@ -33,7 +33,6 @@ class PetCharBridge {
     'blow_heart',
     'bow',
     'squat',
-    'high_knee',
     'blow_kiss',
     'raise_hand',
     'hug',
@@ -46,13 +45,13 @@ class PetCharBridge {
     'pounce',
     'dizzy',
     'peek',
-    'march',
   };
 
   Uri get _actionUri => Uri.parse('http://127.0.0.1:$port/action');
   Uri get _musicListUri => Uri.parse('http://127.0.0.1:$port/music/list');
   Uri get _musicPlayUri => Uri.parse('http://127.0.0.1:$port/music/play');
   Uri get _musicStopUri => Uri.parse('http://127.0.0.1:$port/music/stop');
+  Uri get _musicDeleteUri => Uri.parse('http://127.0.0.1:$port/music/delete');
   Uri get _musicPauseUri => Uri.parse('http://127.0.0.1:$port/music/pause');
   Uri get _musicResumeUri => Uri.parse('http://127.0.0.1:$port/music/resume');
   Uri get _musicNextUri => Uri.parse('http://127.0.0.1:$port/music/next');
@@ -142,6 +141,15 @@ class PetCharBridge {
   /// 停止音乐。
   Future<bool> stopMusic() async {
     return _postMusic(_musicStopUri);
+  }
+
+  /// 删除歌曲文件。主进程会把文件移入系统回收站，可还原。
+  /// 返回 {ok, error}；网络/解析失败返回 null。
+  Future<Map<String, dynamic>?> deleteMusic(String id) {
+    return _postJson(_musicDeleteUri, {
+      'id': id,
+      'confirm': true,
+    }, 2500);
   }
 
   /// 暂停 / 继续 / 下一首 / 音量（0~1）。角色窗没开时返回 false。

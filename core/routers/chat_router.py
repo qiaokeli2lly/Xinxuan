@@ -180,7 +180,7 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks):
     # /名字 /改名 指令：角色名以存档为唯一真相源，改完立即生效
     if text in ("/名字", "/你是谁"):
         active = db.get_active_save() or {}
-        name = str(active.get("save_name") or "小轩").strip()
+        name = str(active.get("save_name") or "玄宝").strip()
         return ChatResponse(reply=f"我叫{name}。", session_id=sid,
                             emotion=emotion_from_pad(db.get_agent_state()))
 

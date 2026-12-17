@@ -1,4 +1,4 @@
-# 心轩（Xinxuan）本地运行说明
+# 心玄（Xinxuan）本地运行说明
 
 一套 Windows 桌面宠物：**FastAPI 后端（8010）+ Electron/three.js 3D 角色窗（8011）+ Flutter 聊天壳**。
 全部服务只监听 `127.0.0.1`，不需要公网部署。
@@ -102,10 +102,14 @@ core\.venv\Scripts\python.exe core\backup_data.py --media
 
 ```
 %AppData%\xinxuan-pet-char\
-├─ models\    # ☰ → 形象选择 导入的 .vrm/.glb
-├─ music\     # 聊天音乐面板“添加本地音乐”导入的音频
+├─ models\             # ☰ → 形象选择 导入的 .vrm/.glb
+├─ music\              # 聊天音乐面板“添加本地音乐”复制导入的音频
+├─ music-sources.json  # 直接引用的外部音乐目录，例如 E:\music
 └─ active-model.json
 ```
+
+- 外部目录只建立索引和流式播放，不会复制原文件；可在 `music-sources.json` 的 `sources` 中增删目录，也可用环境变量 `PET_MUSIC_DIRS` 传入多个目录（Windows 用 `;` 分隔）。
+- 音乐面板的“删除文件”会把音频移入系统回收站；删除外部目录中的歌曲时，删除的是该目录里的原始文件。
 
 - 源码初始模型/音乐在 `pet_char/assets/vrm/`、`pet_char/music/`；便携包按打包脚本只带当前默认模型与兜底模型。
 - 新模型没有同名 profile 时标记“未校准”：可用默认身高加载，但点击区域、站姿、弹簧骨参数可能需要单独配置。
@@ -123,6 +127,8 @@ core\.venv\Scripts\python.exe core\backup_data.py --media
 | 改了 Dart 不生效 | 重新 `flutter build windows --debug` 或 `flutter run` |
 | 打包报 `ENOTEMPTY/EBUSY` | 角色窗还在运行，先关闭 `XinxuanPetChar` 再 `npm run pack` |
 | 换机器 Flutter 找不到 | 设 `FLUTTER_BIN` 为 `flutter.bat` 完整路径，或把 Flutter 加入 PATH |
+| 音乐面板只有内置 3 首 | 检查 `music-sources.json` 路径是否存在；打包版需确认 `resources/app/music-library.js` 存在，旧包缺该模块时重新 `npm run pack` |
+| 感觉音乐偏小/发闷 | 先把音乐面板音量拉到 100%；当前 WebAudio 分析器不改变音色。若仍异常，用同一首文件在系统播放器 A/B，并检查蓝牙/空间音效/音源码率 |
 
 ---
 

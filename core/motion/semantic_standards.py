@@ -37,7 +37,7 @@ VALID_ACTIONS = [
     "nod", "shake_head", "shy", "wave", "dance", "greet",
     "smile", "sad", "blink", "blow_heart", "bow", "blow_kiss",
     "raise_hand", "hug", "salute", "spin",
-    "squat", "high_knee",
+    "squat",
     "confused", "startle", "faint", "stomp", "pounce", "dizzy",
 ]
 
@@ -55,7 +55,6 @@ ACTION_TO_PARAMS = {
     "blow_heart": ["blush", "arm_raise_l", "arm_raise_r"],
     "bow": ["head_pitch", "body_roll"],
     "squat": ["leg_move_l", "leg_move_r", "head_pitch"],
-    "high_knee": ["leg_move_r", "body_roll", "head_roll"],
     "blow_kiss": ["head_roll", "mouth_smile", "eye_open"],
     "raise_hand": ["arm_raise_r", "head_pitch"],
     "hug": ["body_roll", "blush"],

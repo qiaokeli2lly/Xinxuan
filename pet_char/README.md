@@ -13,14 +13,15 @@
 - 性能观测：`/debug` 暴露 FPS、平滑帧耗、最大帧耗、启动耗时、draw calls、三角形、纹理数和 GPU 名称；`/perf` 额外给出 Electron 各进程 CPU 与内存
 - SpringBone 分组调参：Bust / Skirt / CoatSkirt / Hair / RabbitTail 各自覆盖 drag/stiffness；`/debug` 可读 `springBoneTuning` 和左右脚 `restError`
 - 表情层：14 个 preset 统一清空后按“动作表情 > 手动表情 > 情绪”优先级叠加，支持眨眼与口型
-- 24 个语义动作：`wave`、`raise_hand`、`nod`、`shake_head`、`shy`、`greet`、`dance`、`spin`、`blink`、`smile`、`sad`、`blow_heart`、`bow`、`squat`、`high_knee`、`blow_kiss`、`hug`、`salute`、`confused`、`startle`、`faint`、`stomp`、`pounce`、`dizzy`
-- 6 个滑稽动作各有 3 个 timing/幅度变体，`wave / greet / dance / spin` 也各有 3 个变体；播放时随机选一个，避免每次完全一样
+- 当前 33 个内置动作 = 手写 `renderer/actions.json` 25 个 + DSL 生成 `renderer/generated-actions.json` 8 个；常用语义动作包括 `wave`、`raise_hand`、`nod`、`shake_head`、`shy`、`greet`、`dance`、`spin`、`blink`、`smile`、`sad`、`blow_heart`、`bow`、`squat`、`high_knee`、`blow_kiss`、`hug`、`salute`、`confused`、`startle`、`faint`、`stomp`、`pounce`、`dizzy`、`peek`、`march` 等，完整 id 以两份 JSON 为准
+- 6 个滑稽动作各有 3 个 timing/幅度变体，`wave / greet / spin` 也各有变体；播放时随机选一个，避免每次完全一样。`dance` 已迁移为 `scripts/build-generated-actions.mjs` 生成的 8s 循环手势舞（`loop`，不锁脚）：音乐播放时由 `music.js` 以 hold 方式连续循环，暂停/停止/切歌或被高优先级动作打断后按状态释放或续跳；自主/聊天触发按 `loops` 播放有限遍数
 - 逐像素鼠标穿透：人物像素可点，透明像素穿透到下层窗口
   - 主进程每 30ms 读一次系统光标位置，发给渲染层
   - 渲染层 `gl.readPixels` 取该点 alpha，再通过 IPC 让主进程切换 `setIgnoreMouseEvents`
   - 不依赖 WebView2 的 windowed hosting，也不需要 `--disable-gpu`
 - 拖动人物移动窗口；点头顶/身体有命中反馈
-- 托盘（显示/隐藏、开机自启、退出）、全局热键 `Ctrl+Alt+X`
+- 托盘（显示/隐藏、开机自启、退出角色窗）、人物右键菜单（显示大小、显示/隐藏、退出整个桌宠）、全局热键 `Ctrl+Alt+X`
+- “退出整个桌宠”与聊天壳一致：确认后调用后端 `POST /system/quit` 统一结束 8010/8011、角色窗与聊天壳；后端不可达时兜底 `app.exit()` 只退出角色窗
 - 轮询后端 `GET /state`，按 `emotion / pad_p / pad_a` 切换表情
 - 聊天动作桥接：Flutter 收到 `/chat` 的 `action_timeline` 后，把其中的语义动作 ID 发到本地 `8011/action`；未知动作返回 400，不再静默回退成 `greet`
 - 本地控制接口，供 Flutter 聊天窗或脚本触发动嘴/动作/表情

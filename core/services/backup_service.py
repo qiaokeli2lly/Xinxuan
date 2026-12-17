@@ -184,7 +184,7 @@ def maybe_daily_backup(keep: int = KEEP_DEFAULT) -> dict | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="心轩本地数据备份")
+    parser = argparse.ArgumentParser(description="心玄本地数据备份")
     parser.add_argument("--media", action="store_true", help="同时备份表情/图片素材")
     parser.add_argument("--keep", type=int, default=KEEP_DEFAULT, help="保留份数（默认 7）")
     parser.add_argument("--reason", default="cli", help="备份原因标记")

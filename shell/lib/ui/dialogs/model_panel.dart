@@ -52,7 +52,7 @@ class _ModelPanelDialogState extends State<ModelPanelDialog> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('切换形象'),
-        content: Text('要把心轩换成「$name」吗？\n角色窗会自动重新加载，短暂消失一两秒。'),
+        content: Text('要把玄宝换成「$name」吗？\n角色窗会自动重新加载，短暂消失一两秒。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -110,7 +110,7 @@ class _ModelPanelDialogState extends State<ModelPanelDialog> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('恢复默认形象'),
-        content: const Text('会切回内置的心轩（redgirl），角色窗自动重载。'),
+        content: const Text('会切回内置的心玄（redgirl），角色窗自动重载。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -514,7 +514,7 @@ class _ModelPanelDialogState extends State<ModelPanelDialog> {
         TextButton.icon(
           onPressed: _busy ? null : () => unawaited(_resetDefault()),
           icon: const Icon(Icons.restart_alt_rounded, size: 17),
-          label: const Text('恢复默认心轩', style: TextStyle(fontSize: 12)),
+          label: const Text('恢复默认心玄', style: TextStyle(fontSize: 12)),
           style: TextButton.styleFrom(foregroundColor: const Color(0xFFB06A86)),
         ),
       ],
