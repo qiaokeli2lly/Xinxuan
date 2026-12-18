@@ -8,7 +8,7 @@ const DIST = path.join(ROOT, 'dist');
 const OUT = path.join(DIST, 'XinxuanPetChar');
 const ELECTRON_DIST = path.dirname(require('electron'));
 
-const APP_FILES = ['main.js', 'model-library.js', 'music-library.js', 'preload.js', 'renderer', 'profiles', 'assets', 'models.json', 'package.json', 'music'];
+const APP_FILES = ['main.js', 'model-library.js', 'motion-library.js', 'music-library.js', 'preload.js', 'renderer', 'profiles', 'motion-presets', 'assets', 'models.json', 'package.json', 'music', 'motions'];
 
 // 便携版只带 models.json 指向的当前模型 + placeholder，避免把 maid/modelone 等
 // 未使用模型一起塞进 200MB+ 的包里。源文件仍保留在 assets/vrm/，方便随时切换。

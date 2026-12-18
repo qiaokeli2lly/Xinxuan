@@ -14,6 +14,134 @@ function clamp01(v) {
   return Math.max(0, Math.min(1, v));
 }
 
+function smoothStep01(v) {
+  const t = clamp01(v);
+  return t * t * (3 - 2 * t);
+}
+
+// 安静呼吸包络：吸气约占 42%，呼气更长；phase 为 [0,1)。
+// 端点速度为 0，且 idle duration 内包含整数个周期，因此循环接缝不会跳变。
+function quietBreathEnvelope(phase) {
+  if (phase < 0.42) return smoothStep01(phase / 0.42);
+  return 1 - smoothStep01((phase - 0.42) / 0.58);
+}
+
+function cyclicPhase(time, duration, cycles = 1, delay = 0) {
+  const phase = ((time * cycles) / duration - delay) % 1;
+  return phase < 0 ? phase + 1 : phase;
+}
+
+// 慢侧屈曲线：基频 + 少量二次谐波，避免完全像单一正弦节拍器。
+// 所有频率在 duration 内均为整数周期，delay 只改变相位，不破坏循环接缝。
+function quietSway(time, duration, delay = 0) {
+  const phase = cyclicPhase(time, duration, 1, delay);
+  return 0.82 * Math.sin(2 * Math.PI * phase)
+    + 0.18 * Math.sin(4 * Math.PI * phase + 0.7);
+}
+
+// 重心曲线在无延迟时必须从 0 开始，避免位移轨道首帧相对缓存站姿跳变。
+function quietBalance(time, duration, delay = 0) {
+  const phase = cyclicPhase(time, duration, 1, delay);
+  return 0.86 * Math.sin(2 * Math.PI * phase)
+    + 0.14 * Math.sin(4 * Math.PI * phase);
+}
+
+function axisMotion(axis, value) {
+  return { axis, value };
+}
+
+// A 批灰度待机曲线。旋转返回值为 normalized humanoid 局部空间弧度。
+// quiet-v1：只有呼吸；quiet-v2：呼吸 + 脊柱侧屈 + 头部延迟补偿。
+// quiet-v3：在 v2 基础上加入胯部重心转移；腿脚接地由 adapter 的待机 IK 处理。
+function getQuietActionItems(style, boneName, time, duration) {
+  if (style === 'quiet-v1') {
+    const breath = quietBreathEnvelope(cyclicPhase(time, duration, 2));
+    if (boneName === 'spine') return [axisMotion('x', breath * 0.005)];
+    if (boneName === 'chest') return [axisMotion('x', breath * 0.014)];
+    if (boneName === 'upperChest') return [axisMotion('x', breath * 0.008)];
+    return [];
+  }
+
+  if (style === 'quiet-v2') {
+    const breath = quietBreathEnvelope(cyclicPhase(time, duration, 2));
+    const chestBreath = quietBreathEnvelope(cyclicPhase(time, duration, 2, 0.025));
+    const upperBreath = quietBreathEnvelope(cyclicPhase(time, duration, 2, 0.05));
+    const bodySway = quietSway(time, duration);
+    const chestSway = quietSway(time, duration, 0.025);
+    const upperSway = quietSway(time, duration, 0.05);
+    // 头部稍晚于胸腔，并反向补偿一部分侧屈，形成跟随而不是和身体硬绑在一起。
+    const headSway = quietSway(time, duration, 0.075);
+
+    if (boneName === 'spine') {
+      return [
+        axisMotion('x', breath * 0.0105),
+        axisMotion('z', bodySway * 0.0306),
+      ];
+    }
+    if (boneName === 'chest') {
+      return [
+        axisMotion('x', chestBreath * 0.030),
+        axisMotion('z', chestSway * 0.0204),
+      ];
+    }
+    if (boneName === 'upperChest') {
+      return [
+        axisMotion('x', upperBreath * 0.018),
+        axisMotion('z', upperSway * 0.0119),
+      ];
+    }
+    if (boneName === 'head') {
+      return [axisMotion('z', -headSway * 0.0364)];
+    }
+  }
+
+  if (style === 'quiet-v3') {
+    const breath = quietBreathEnvelope(cyclicPhase(time, duration, 2));
+    const chestBreath = quietBreathEnvelope(cyclicPhase(time, duration, 2, 0.025));
+    const upperBreath = quietBreathEnvelope(cyclicPhase(time, duration, 2, 0.05));
+    // 重心曲线是慢周期；脊柱/头使用轻微相位差形成跟随和反向平衡。
+    const weight = quietBalance(time, duration);
+    const chestWeight = quietBalance(time, duration, 0.025);
+    const upperWeight = quietBalance(time, duration, 0.05);
+    const headWeight = quietBalance(time, duration, 0.075);
+
+    if (boneName === 'hips') {
+      return [axisMotion('z', weight * 0.012)];
+    }
+    if (boneName === 'spine') {
+      return [
+        axisMotion('x', breath * 0.0105),
+        axisMotion('z', -weight * 0.014),
+      ];
+    }
+    if (boneName === 'chest') {
+      return [
+        axisMotion('x', chestBreath * 0.030),
+        axisMotion('z', -chestWeight * 0.010),
+      ];
+    }
+    if (boneName === 'upperChest') {
+      return [
+        axisMotion('x', upperBreath * 0.018),
+        axisMotion('z', -upperWeight * 0.006),
+      ];
+    }
+    if (boneName === 'head') {
+      return [axisMotion('z', headWeight * 0.026)];
+    }
+  }
+
+  return [];
+}
+
+// 位移曲线使用 normalized hips 局部空间，单位与模型缩放后的 Three.js 单位一致。
+function getQuietPositionItems(style, boneName, time, duration, metrics = {}) {
+  if (style !== 'quiet-v3' || boneName !== 'hips') return [];
+  const amplitude = Number(metrics.hipsShiftAmplitude) || 0;
+  if (amplitude <= 0) return [];
+  return [axisMotion('x', quietBalance(time, duration) * amplitude)];
+}
+
 /** Catmull-Rom 采样：连续速度和切线，避免每个关键帧都归零。 */
 export function sampleCurve(times, values, time) {
   if (!times.length) return 0;
@@ -138,10 +266,15 @@ export function buildIdleClip({
   bones,
   basePose,
   getRestQuat,
+  getRestPos,
+  positionMetrics = {},
   hz = 30,
   amplitudeScale = 1,
+  motionScale = 1,
+  style = 'legacy-v1',
 }) {
   const tracks = [];
+  const effectiveScale = amplitudeScale * motionScale;
   const motion = {
     spine: [{ axis: 'z', cycles: 1, amplitude: 0.016 }],
     chest: [{ axis: 'x', cycles: 2, amplitude: 0.032 }],
@@ -159,24 +292,65 @@ export function buildIdleClip({
     rightUpperArm: [{ axis: 'z', cycles: 1, amplitude: -0.024 }],
   };
 
+  const isQuietStyle = style === 'quiet-v1'
+    || style === 'quiet-v2'
+    || style === 'quiet-v3';
+
   for (const boneName of Object.keys(bones)) {
     const bone = bones[boneName];
     if (!bone) continue;
-    const motionItems = motion[boneName] || [];
-    const times = motionItems.length ? sampleTimes(duration, hz) : [0, duration];
+    // quiet 系列必须完全忽略旧的头/胯/手臂正弦表，只使用 getQuietActionItems。
+    const motionItems = isQuietStyle ? [] : (motion[boneName] || []);
+    const quietSampleItems = isQuietStyle
+      ? getQuietActionItems(style, boneName, 0, duration)
+      : [];
+    const quietPositionItems = isQuietStyle
+      ? getQuietPositionItems(style, boneName, 0, duration, positionMetrics)
+      : [];
+    const hasRotation = quietSampleItems.length > 0 || motionItems.length > 0;
+    const hasPosition = quietPositionItems.length > 0;
+    const times = hasRotation || hasPosition ? sampleTimes(duration, hz) : [0, duration];
     const values = [];
+    const posValues = [];
 
     for (const time of times) {
-      const actionItems = motionItems.map((item) => ({
-        axis: item.axis,
-        value: Math.sin((2 * Math.PI * item.cycles * time) / duration)
-          * item.amplitude * amplitudeScale,
-      }));
+      let actionItems;
+      if (isQuietStyle) {
+        actionItems = getQuietActionItems(style, boneName, time, duration)
+          .map((item) => ({ ...item, value: item.value * effectiveScale }));
+      } else {
+        actionItems = motionItems.map((item) => ({
+          axis: item.axis,
+          value: Math.sin((2 * Math.PI * item.cycles * time) / duration)
+            * item.amplitude * effectiveScale,
+        }));
+      }
       const q = buildQuat(getRestQuat(boneName), basePose[boneName], actionItems);
       values.push(q.x, q.y, q.z, q.w);
+
+      if (hasPosition) {
+        const restPos = getRestPos?.(boneName) || bone.position.clone();
+        const positionItems = getQuietPositionItems(
+          style,
+          boneName,
+          time,
+          duration,
+          positionMetrics,
+        );
+        for (const item of positionItems) {
+          const offset = item.value * effectiveScale;
+          if (item.axis === 'x') restPos.x += offset;
+          else if (item.axis === 'y') restPos.y += offset;
+          else if (item.axis === 'z') restPos.z += offset;
+        }
+        posValues.push(restPos.x, restPos.y, restPos.z);
+      }
     }
 
     tracks.push(new THREE.QuaternionKeyframeTrack(trackName(bone), times, values));
+    if (hasPosition) {
+      tracks.push(new THREE.VectorKeyframeTrack(`${bone.name}.position`, times, posValues));
+    }
   }
 
   return new THREE.AnimationClip('idle', duration, tracks);

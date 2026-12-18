@@ -78,6 +78,8 @@ class ChatResponse(BaseModel):
     music_track: str = ""
     # 图片理解结果（有图时回填，方便前端显示“她看到了什么”）
     image_summary: str = ""
+    # 本轮逐句语音队列 ID；Flutter 用它对齐文字显示和 3D 播放进度。
+    speech_turn_id: str = ""
     # 语音合成地址（相对路径）；为空表示本次不朗读，前端回落假口型
     tts_url: str = ""
 
@@ -538,9 +540,15 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks):
         user_message_id)
     state_now = await db.aget_agent_state()
     voice_emotion = emotion_from_pad(state_now)
-    # 语音：响应先返回，后台按本轮情绪合成并推送 3D 窗，失败自动回落假口型
+    speech_turn_id = tts_service.new_turn_id()
+    # 语音：响应先返回，后台逐句合成并推送 3D 窗，失败自动回落假口型
     background_tasks.add_task(
-        tts_service.speak_reply, final_reply, voice_emotion)
+        tts_service.speak_reply,
+        final_reply,
+        voice_emotion,
+        speech_turn_id,
+        "chat",
+    )
     return ChatResponse(reply=final_reply, session_id=sid,
                         citations=cited["citations"],
                         emotion=voice_emotion,
@@ -555,7 +563,8 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks):
                         custom_config=(action_timeline or {}).get("vrm_recipe"),
                         music=music_cmd,
                         music_track=music_track,
-                        image_summary=image_summary)
+                        image_summary=image_summary,
+                        speech_turn_id=speech_turn_id)
 
 
 
@@ -821,18 +830,26 @@ async def chat_proactive():
     )
 
     new_state = db.get_agent_state()
+    proactive_emotion = emotion_from_pad(new_state)
+    speech_turn_id = tts_service.new_turn_id()
     # 主动开口时配一个小动作，别只是“弹一行字”
     proactive_action = random.choice(["peek", "wave", "smile", "raise_hand"])
     # 语音合成与推送放后台，不拖慢主动消息接口；按当前情绪调整韵律
     asyncio.create_task(
-        tts_service.speak_reply(reply, emotion_from_pad(new_state)))
+        tts_service.speak_reply(
+            reply,
+            proactive_emotion,
+            speech_turn_id,
+            "proactive",
+        ))
     return {
         "has_message": True,
         "reply": reply,
-        "emotion": emotion_from_pad(new_state),
+        "emotion": proactive_emotion,
         "pad_p": float(new_state.get("pad_p") or 0.0),
         "pad_a": float(new_state.get("pad_a") or 0.0),
         "session_id": sid,
         "decision": decision,
         "action": proactive_action,
+        "speech_turn_id": speech_turn_id,
     }

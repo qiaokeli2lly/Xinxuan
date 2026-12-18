@@ -1,7 +1,7 @@
 // 点击部位判定：把 humanoid 骨骼投影到屏幕，按“手 → 脸 → 头 → 身体”
 // 的优先级返回部位。用骨骼而不是网格射线，长裙/长发遮挡也能识别。
 //
-// 部位反应（动作 + 本地台词）全部在前端完成，不调用 LLM、不写聊天库。
+// 本模块只负责几何命中；台词、表情、语音和微动由 ReactionDirector 调度。
 
 import * as THREE from 'three';
 
@@ -15,52 +15,9 @@ const R_BODY = 0.17;
 const FACE_OFFSET_Y = 0.045;
 const HEAD_OFFSET_Y = -0.02;
 
-export const TOUCH_REACTIONS = {
-  head: {
-    action: 'shy',
-    lines: [
-      '唔…别摸啦，头发要乱了。',
-      '嘿嘿，有点痒。',
-      '再摸我就长不高啦。',
-      '头可断，发型不能乱～',
-    ],
-  },
-  face: {
-    action: 'startle',
-    lines: [
-      '呀！戳我干嘛。',
-      '脸都被你戳红了。',
-      '别戳啦别戳啦。',
-      '哼，就知道欺负我。',
-    ],
-  },
-  hand: {
-    action: 'wave',
-    lines: [
-      '牵手吗？那我抓紧咯。',
-      '在呢在呢。',
-      '你的手好暖。',
-      '要牵多久都可以哦。',
-    ],
-  },
-  body: {
-    action: 'hug',
-    lines: [
-      '抱一下，好啦好啦。',
-      '抱抱充电完成。',
-      '嘿嘿，怀里最安心了。',
-      '再抱我就要赖着不走了。',
-    ],
-  },
-};
-
-// 同一部位在该时间内尽量不重复同一句台词。
-const LINE_REPEAT_MS = 10_000;
-
 export class ClickZones {
   constructor(adapter) {
     this.adapter = adapter;
-    this._recentLines = {};
   }
 
   _project(boneName, offsetYRatio = 0) {
@@ -117,29 +74,5 @@ export class ClickZones {
     if (hit(body, R_BODY)) return { zone: 'body', x: clientX, y: clientY };
 
     return null;
-  }
-
-  /** 选一句该部位的本地台词，10 秒内避免重复同一句。 */
-  pickLine(zone) {
-    const reaction = TOUCH_REACTIONS[zone];
-    if (!reaction || !reaction.lines.length) return '';
-
-    const pool = reaction.lines;
-    const rec = this._recentLines[zone];
-    const now = Date.now();
-
-    let candidates = pool;
-    if (
-      rec
-      && now - rec.at < LINE_REPEAT_MS
-      && pool.length > 1
-    ) {
-      const filtered = pool.filter((line) => line !== rec.text);
-      if (filtered.length) candidates = filtered;
-    }
-
-    const text = candidates[Math.floor(Math.random() * candidates.length)];
-    this._recentLines[zone] = { text, at: now };
-    return text;
   }
 }

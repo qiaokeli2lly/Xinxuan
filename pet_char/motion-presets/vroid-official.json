@@ -1,0 +1,85 @@
+{
+  "packId": "vroid-official",
+  "packLabel": "VRoid Project 官方 VRMA 七连包",
+  "category": "idle",
+  "allowedTiers": ["vroid-native", "vroid-derived"],
+  "source": {
+    "name": "pixiv Inc.'s VRoid Project",
+    "url": "https://booth.pm/ja/items/5512385",
+    "license": "VRM Animation 7 Types Set Terms of Use. Modification and commercial use allowed with credit; redistributing motions or alterations in an extractable state without permission is prohibited.",
+    "credit": "Animation credits to pixiv Inc.'s VRoid Project"
+  },
+  "clips": {
+    "VRMA_01": {
+      "id": "official_showcase",
+      "label": "展示全身",
+      "trigger": "idle",
+      "tags": ["showcase", "pose"],
+      "cooldownSeconds": 180,
+      "idleEligible": true,
+      "idleWeight": 1,
+      "idleCooldownSeconds": 240,
+      "weight": 1
+    },
+    "VRMA_02": {
+      "id": "official_greeting",
+      "label": "打招呼",
+      "trigger": "interaction",
+      "tags": ["greeting", "wave"],
+      "cooldownSeconds": 45,
+      "idleEligible": false,
+      "weight": 2
+    },
+    "VRMA_03": {
+      "id": "official_peace",
+      "label": "V 字手势",
+      "trigger": "idle",
+      "tags": ["peace", "happy"],
+      "cooldownSeconds": 60,
+      "idleEligible": true,
+      "idleWeight": 2,
+      "idleCooldownSeconds": 120,
+      "weight": 2
+    },
+    "VRMA_04": {
+      "id": "official_shoot",
+      "label": "射击手势",
+      "trigger": "manual",
+      "tags": ["playful", "shoot"],
+      "cooldownSeconds": 90,
+      "idleEligible": false,
+      "weight": 1
+    },
+    "VRMA_05": {
+      "id": "official_spin",
+      "label": "转圈",
+      "trigger": "idle",
+      "tags": ["spin", "showcase"],
+      "cooldownSeconds": 120,
+      "idleEligible": true,
+      "idleWeight": 0.55,
+      "idleCooldownSeconds": 300,
+      "weight": 1
+    },
+    "VRMA_06": {
+      "id": "official_pose",
+      "label": "模特姿势",
+      "trigger": "idle",
+      "tags": ["pose", "showcase"],
+      "cooldownSeconds": 90,
+      "idleEligible": true,
+      "idleWeight": 1.6,
+      "idleCooldownSeconds": 150,
+      "weight": 1
+    },
+    "VRMA_07": {
+      "id": "official_squat",
+      "label": "屈伸运动",
+      "trigger": "manual",
+      "tags": ["squat", "exercise"],
+      "cooldownSeconds": 120,
+      "idleEligible": false,
+      "weight": 1
+    }
+  }
+}

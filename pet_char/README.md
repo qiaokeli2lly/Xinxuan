@@ -1,8 +1,48 @@
-# 心轩 3D 角色窗（pet_char）
+# 心玄 / 玄宝 3D 角色窗（pet_char）
 
-独立于 Flutter 聊天窗的 Electron 透明角色窗。当前使用 **three.js + @pixiv/three-vrm** 渲染 VRM；已完成透明窗去黑框，并把角色层从 2D Live2D 切到 3D。
+独立于 Flutter 聊天窗的 Electron 透明角色窗。当前使用 **three.js + @pixiv/three-vrm** 渲染 VRM，并通过 `@pixiv/three-vrm-animation` 播放标准 VRMA；已完成透明窗去黑框，并把角色层从 2D Live2D 切到 3D。
 
-## 现在能做什么
+## 当前动作链路（2026-12-18）
+
+当前运行时优先使用以下模块：
+
+- `renderer/model-motion-policy.js`：按 `vroid-native`、`vroid-derived`、`pmx-converted`、`unknown` 模型批次决定微表演、头部联动和 VRMA 权限。
+- `renderer/idle-micro-director.js`：低频视线、极小头部角度和表情微表演，不直接写大幅全身骨骼曲线。
+- `renderer/vrma-library.js`：加载、retarget、缓存、播放和停止 `.vrma` 片段。
+- `renderer/vrma-idle-director.js`：长时间未与桌宠互动时，从标记为 `idleEligible` 的 VRMA 中按权重、冷却和避免连续重复规则选片。
+- `renderer/reaction-director.js`、`reaction-presets.js`、`click-zones.js`：触摸分区反应和打断/恢复编排。
+- `renderer/speech-queue.js`、`lip-sync.js`：逐句语音队列、播放状态和口型。
+- `motion-library.js`、`scripts/import-vrma-pack.js`：用户动作目录、manifest 合并、路径安全和动作包导入。
+
+当前自动 VRMA 节奏为首次约 6–10 秒、片段结束后约 12–24 秒；说话、点击、拖拽、旧动作或高优先级反应会阻止/打断自动播放。PMX 转换模型默认不开放 VRMA 自动池。
+
+本机 VRMA 素材位于：
+
+```text
+%APPDATA%\xinxuan-pet-char\motions\idle
+```
+
+仓库的 `motions/idle/` 只保留空 manifest、说明和导入约定，不提交受版权或许可限制的 `.vrma` 二进制。
+
+调试接口：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8011/vrma/list
+Invoke-RestMethod -Method Post "http://127.0.0.1:8011/vrma/play?id=official_pose"
+Invoke-RestMethod -Method Post http://127.0.0.1:8011/vrma/stop
+```
+
+调度器自测：
+
+```powershell
+npm run check:idle-micro
+npm run check:vrma-idle
+npm run build
+```
+
+下面的早期能力清单保留了动作系统演进记录；其中手写全身动作、自主轮播和文字动作工坊播放链路在出现跨模型骨骼问题后已加入安全开关，不能视为当前默认开启能力。
+
+## 早期能力清单（部分自写动作已安全停用）
 
 - 480×720 透明、无边框、置顶、跳过任务栏的角色窗
 - 加载 VRM 0.0 / 1.0，自动缩放到目标身高、居中、脚底贴地

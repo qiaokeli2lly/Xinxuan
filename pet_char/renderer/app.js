@@ -2,11 +2,14 @@ import * as THREE from 'three';
 import { VRMAdapter } from './vrm-adapter.js';
 import { MusicPlayer } from './music.js';
 import { LipSyncPlayer } from './lip-sync.js';
-import { ClickZones, TOUCH_REACTIONS } from './click-zones.js';
+import { ClickZones } from './click-zones.js';
 import { TouchBubble } from './touch-bubble.js';
 import { TouchVoice } from './touch-voice.js';
+import { ReactionDirector } from './reaction-director.js';
+import { SpeechQueue } from './speech-queue.js';
 import { FxLayer } from './fx-layer.js';
 import { resolveOutfit } from './outfits.js';
+import { resolveMotionPolicy } from './model-motion-policy.js';
 
 const bootStarted = performance.now();
 
@@ -143,14 +146,9 @@ const musicPlayer = new MusicPlayer({
   scene, camera, adapter, rim,
 });
 const lipSync = new LipSyncPlayer();
-lipSync.onEnded = () => {
-  musicPlayer.setDuck(false);
-  adapter.clearLip();
-};
-lipSync.onError = () => {
-  musicPlayer.setDuck(false);
-  adapter.clearLip();
-};
+// 单句结束只清口型；音乐恢复和说话情绪结束由 SpeechQueue 在整轮空闲时统一处理。
+lipSync.onEnded = () => adapter.clearLip();
+lipSync.onError = () => adapter.clearLip();
 
 const fxLayer = new FxLayer(document.getElementById('fx-layer'));
 adapter.fxLayer = fxLayer;
@@ -158,9 +156,46 @@ adapter.fxLayer = fxLayer;
 const clickZones = new ClickZones(adapter);
 const touchBubble = new TouchBubble(document.getElementById('touch-bubble'));
 const touchVoice = new TouchVoice({
-  play: (url) => playVoiceUrl(url),
+  play: (url, meta) => playVoiceUrl(url, meta),
   enabled: localStorage.getItem('xinxuan.touchVoice') !== '0',
 });
+const reactionDirector = new ReactionDirector({
+  bubble: touchBubble,
+  voice: touchVoice,
+  adapter,
+});
+
+const speechQueue = new SpeechQueue({
+  playItem: (item) => new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      adapter.clearLip();
+      resolve(Boolean(ok));
+    };
+    lipSync.onEnded = (ok) => done(ok !== false);
+    lipSync.onError = () => done(false);
+    lipSync.play(item.url).then((result) => {
+      if (!result?.ok) done(false);
+    }).catch(() => done(false));
+  }),
+  onStart: (item) => {
+    musicPlayer.setDuck(true);
+    adapter.mouthUntil = 0;
+    adapter.beginSpeech?.({
+      emotion: item.emotion || null,
+      source: item.source || 'chat',
+    });
+  },
+  onIdle: () => {
+    musicPlayer.setDuck(false);
+    adapter.clearLip();
+    adapter.endSpeech?.('queue_idle');
+  },
+});
+speechQueue.setStopPlayer(() => lipSync.cancel());
+
 let lastTouchAt = 0;
 let zoomHintTimer = 0;
 
@@ -257,12 +292,23 @@ function showViewHint(text, duration = 1200) {
   viewHintTimer = setTimeout(() => setStatus('', false), duration);
 }
 
-function endDrag() {
+function endDrag(reason = 'pointerup', fallbackDown = null) {
+  const wasWindowDrag = pointer.windowDragStarted;
+  const activeDown = pointer.down || fallbackDown;
+  const durationMs = activeDown
+    ? Math.round(performance.now() - activeDown.time)
+    : null;
+
   if (pointer.windowDragStarted) api?.dragEnd?.();
   pointer.dragStarted = false;
   pointer.windowDragStarted = false;
   pointer.orbitActive = false;
   pointer.down = null;
+
+  // 放在状态清理之后：只播放落地微动，不补触发点击。
+  if (wasWindowDrag) {
+    reactionDirector.dragEnd({ reason, durationMs });
+  }
 }
 
 window.addEventListener('pointermove', (event) => {
@@ -299,30 +345,13 @@ window.addEventListener('pointermove', (event) => {
       pointer.windowDragStarted = true;
       dragStarts += 1;
       api?.dragStart?.();
+      reactionDirector.dragStart({ reason: 'window_move' });
     }
   }
 });
 
-// 点击部位 -> 语音情绪（L0 韵律偏移，需与后端 EMOTION_PROSODY 的 key 对应）。
-const ZONE_VOICE = {
-  head: 'shy',
-  face: 'shy',
-  leftHand: 'happy',
-  rightHand: 'happy',
-  chest: 'happy',
-  spine: 'calm',
-};
-
 function triggerTouch(zone) {
-  const reaction = TOUCH_REACTIONS[zone];
-  if (!reaction) return;
-  const result = adapter.playAction(reaction.action);
-  if (!result?.ok && result?.reason !== 'lower_priority') {
-    console.warn(`[touch] action ${reaction.action} rejected: ${result?.reason}`);
-  }
-  const line = clickZones.pickLine(zone);
-  touchBubble.show(line);
-  touchVoice.speak(line, ZONE_VOICE[zone] || 'calm');
+  return reactionDirector.touch(zone);
 }
 
 function logTouch(payload) {
@@ -366,13 +395,13 @@ window.addEventListener('pointerup', (event) => {
     return;
   }
 
-  pointer.down = null;
-
   if (pointer.dragStarted) {
-    endDrag();
+    endDrag('pointerup_drag', down);
     logTouch({ zone: down.hit?.zone, reason: 'drag', pointerType: down.pointerType });
     return;
   }
+
+  pointer.down = null;
 
   const durationMs = Math.round(performance.now() - down.time);
   const zone = down.hit && down.hit.zone;
@@ -491,22 +520,45 @@ api?.onSpeak?.((text) => {
   adapter.speak(text || '');
 });
 
-// 播放一条 TTS 音频：压低背景音乐并驱动真口型；失败回落静默。
-async function playVoiceUrl(url) {
+// 点击/试听等短语音：立即打断旧聊天队列。聊天逐句音频走 speechQueue 排队。
+function playVoiceUrl(url, meta = {}) {
   if (!url) return;
   adapter.noteInteraction();
-  adapter.mouthUntil = 0; // 音频口型优先，避免结束后假嘴型继续动
-  musicPlayer.setDuck(true);
-  const result = await lipSync.play(url);
-  if (!result?.ok) {
-    musicPlayer.setDuck(false);
-    adapter.clearLip();
-  }
+  speechQueue.enqueue({
+    url,
+    emotion: meta.emotion || null,
+    source: meta.source || 'audio',
+    interrupt: true,
+  });
 }
 
-// 后端主动推送的聊天 TTS 音频。
-api?.onSpeakAudio?.((url) => {
-  playVoiceUrl(url);
+function enqueueSpeechAudio(payload) {
+  const url = typeof payload === 'string' ? payload : payload?.url;
+  if (!url) return;
+  const item = typeof payload === 'object' && payload
+    ? {
+        url,
+        emotion: payload.emotion || null,
+        source: payload.source || 'chat',
+        turnId: payload.turnId || null,
+        seq: Number.isInteger(payload.seq) ? payload.seq : null,
+        text: payload.text || '',
+      }
+    : { source: 'chat_legacy' };
+
+  // 没有 turnId 的旧后端/手动广播按即时语音处理；有 turnId 时同轮排队、换轮打断。
+  speechQueue.enqueue({
+    ...item,
+    interrupt: !item.turnId,
+  });
+}
+
+// 后端推送的聊天 TTS 音频；兼容旧版主进程只传 URL 字符串。
+api?.onSpeakAudio?.(enqueueSpeechAudio);
+
+// 无音频句子（清理后为空/合成失败）也推进队列序号。
+api?.onSpeechEvent?.((event) => {
+  if (event?.event === 'skipped') speechQueue.markEvent('skipped', event);
 });
 
 api?.onEmotion?.((state) => {
@@ -557,11 +609,19 @@ async function boot() {
       modelName: config.modelName,
       modelUrl: config.model,
     });
+    const motionPolicy = resolveMotionPolicy({
+      modelName: config.modelName,
+      modelUrl: config.model,
+      source: config.source,
+      profile: config.profileData || {},
+    });
     console.log(`[VRM] outfit=${outfit.id} (${outfit.label})`);
+    console.log(`[VRM] motion=${motionPolicy.tier}/${motionPolicy.idleStyle}`);
     await adapter.load(config.model, {
       targetHeight: config.targetHeight ?? 1.55,
       profile: config.profileData || {},
       outfit,
+      motionPolicy,
     });
 
     const h = adapter.height || 1.55;
@@ -587,14 +647,8 @@ async function boot() {
   perf.windowFrames = 0;
   animate();
 
-  // 空闲预热点击台词（含部位情绪键），首次点击即可播放对应缓存。
-  const allTouchLines = Object.entries(TOUCH_REACTIONS).flatMap(
-    ([zone, reaction]) => (reaction.lines || []).map((text) => ({
-      text,
-      emotion: ZONE_VOICE[zone] || 'calm',
-    })),
-  );
-  touchVoice.prewarm(allTouchLines);
+  // 空闲预热反应台词（含情绪键），首次点击即可播放对应缓存。
+  touchVoice.prewarm(reactionDirector.getPrewarmItems());
 }
 
 // 调试入口：控制台可调用 window.pet.playAction('wave')
@@ -605,12 +659,21 @@ window.pet = {
   zones: clickZones,
   bubble: touchBubble,
   voice: touchVoice,
+  reactions: reactionDirector,
+  speechQueue,
+  speechState: () => speechQueue.snapshot(),
   setTouchVoice: (on) => {
     touchVoice.setEnabled(on);
     localStorage.setItem('xinxuan.touchVoice', on ? '1' : '0');
   },
   playAction: (id) => adapter.playAction(id),
+  playVrma: (id) => adapter.playIdleVrma(id),
+  stopVrma: () => adapter.stopIdleVrma(),
+  vrmaList: () => adapter._vrma?.list?.() || [],
   touch: (zone) => triggerTouch(zone),
+  react: (event, context) => reactionDirector.emit(event, context),
+  dragStart: () => reactionDirector.dragStart(),
+  dragEnd: () => reactionDirector.dragEnd(),
   zoomBy: (delta) => api?.zoomBy?.(delta),
   resetView: resetViewWithHint,
   setView: (yaw = 0, pitch = 0.01) => {
@@ -637,6 +700,12 @@ window.pet = {
     actionVariant: adapter.action?.variant ?? null,
     actionDuration: adapter.action?.duration ?? null,
     feet: adapter.footDebug(),
+    reactions: reactionDirector.debug(),
+    reactionMotion: adapter.reactionMotionDebug(),
+    speech: {
+      ...(adapter.speechDebug?.() || { active: false }),
+      queue: speechQueue.snapshot(),
+    },
     performance: {
       bootMs: perf.bootMs,
       fps: Math.round(perf.fps * 10) / 10,
@@ -655,7 +724,12 @@ window.pet = {
       hasIdle: Boolean(adapter._idleAction),
       skeletalActionsEnabled: adapter.skeletalActionsEnabled,
       mixerTime: adapter._mixer?.time ?? null,
+      motionPolicy: adapter.motionPolicy,
+      idleStyle: adapter.motionPolicy?.idleStyle ?? null,
       idleMotion: adapter.idleMotionDebug,
+      idleMicro: adapter.idleMicroDebug?.() || { enabled: false },
+      idleVrma: adapter.idleVrmaDebug?.() || { enabled: false },
+      vrma: adapter._vrma?.debug?.() || { count: 0 },
     },
     autonomousIdle: {
       enabled: adapter._autonomousEnabled,

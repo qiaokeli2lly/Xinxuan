@@ -4,6 +4,9 @@ import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { ACTION_RECIPES, getRecipe, registerRecipe, unregisterRecipe } from './actions.js';
 import { buildActionClip, buildIdleClip } from './animation-clips.js';
 import { IdleMotionLayer } from './idle-motion.js';
+import { IdleMicroDirector } from './idle-micro-director.js';
+import { VrmaMotionLibrary } from './vrma-library.js';
+import { VrmaIdleDirector } from './vrma-idle-director.js';
 import { VISEMES } from './lip-sync.js';
 
 const FADE_SECONDS = 0.24;
@@ -66,6 +69,23 @@ export class VRMAdapter {
 
     this.basePose = { ...DEFAULT_BASE_POSE };
     this.profile = {};
+    this.motionPolicy = {
+      tier: 'unknown',
+      idleStyle: 'legacy-v1',
+      idleAmplitudeScale: 1,
+      gazeDrift: false,
+      proceduralBreath: false,
+      skeletalActions: false,
+      autonomousIdle: false,
+      idleMicro: false,
+      idleMicroHead: false,
+      idleVrma: false,
+      idleMicroInterval: { firstMin: 2.5, firstMax: 5, min: 4.5, max: 9 },
+      idleVrmaInterval: {
+        firstMin: 6, firstMax: 10, min: 12, max: 24,
+        minIdleSeconds: 6, minPointerIdleSeconds: 4,
+      },
+    };
 
     this.time = 0;
     this.action = null; // 对外调试状态：{ id, recipe, priority, time }
@@ -111,6 +131,26 @@ export class VRMAdapter {
     this.lookCurrent = new THREE.Vector3(0, 1.2, 2.2);
     this._restQuats = {};
     this._footIk = { left: null, right: null };
+    this._hipsRestWorld = null;
+    this._idleFootIkWeight = 0;
+
+    // 反应编排器使用的根节点短时微动。只动 VRM 根节点，不写人体骨骼，
+    // 结束后必须精确回到模型加载时的位移和缩放。
+    this._rootBasePosition = null;
+    this._rootBaseScale = null;
+    this._reactionMotion = null;
+
+    // 一段 TTS/点击语音对应一个说话情绪会话。只影响表情混合，不驱动骨骼。
+    this._speech = {
+      active: false,
+      emotion: null,
+      source: null,
+      startedAt: 0,
+      endedAt: 0,
+      endReason: null,
+      level: 0,
+      expressionWeight: 0.72,
+    };
 
     // 服装/风格档案（idle 幅度、专属动作池）；由 app 按模型名解析后传入。
     this.outfit = {};
@@ -121,6 +161,17 @@ export class VRMAdapter {
     this._lookOffsetTarget = new THREE.Vector2(0, 0);
     this._idleMotion = new IdleMotionLayer();
     this.idleMotionDebug = this._idleMotion.debug;
+    this._idleMicro = new IdleMicroDirector({ enabled: false });
+    this._microState = this._idleMicro.update(0, { blocked: true });
+    this._microGaze = new THREE.Vector2(0, 0);
+    this._microHead = { x: 0, y: 0, z: 0 };
+    this._microEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+    this._microQuat = new THREE.Quaternion();
+    this._vrma = new VrmaMotionLibrary({
+      baseUrl: '/__user_motions__/idle/',
+    });
+    this._vrmaIdle = new VrmaIdleDirector({ enabled: false });
+    this._vrmaStarting = false;
     // 表情交叉淡变层；_fxFired 记录当前动作已触发的粒子事件下标。
     this._faceLayers = null;
     this._fxFired = new Set();
@@ -128,6 +179,7 @@ export class VRMAdapter {
   }
 
   async load(url, opts = {}) {
+    this._modelSource = opts.modelName || url;
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
     const gltf = await loader.loadAsync(url);
@@ -136,7 +188,9 @@ export class VRMAdapter {
 
     this.profile = opts.profile || {};
     this.outfit = opts.outfit || {};
+    this.motionPolicy = opts.motionPolicy || this.motionPolicy;
     this._configureIdleMotion();
+    this._configureIdleMicro();
     this.basePose = { ...DEFAULT_BASE_POSE };
     if (this.profile.basePose) {
       for (const [boneName, items] of Object.entries(this.profile.basePose)) {
@@ -173,6 +227,15 @@ export class VRMAdapter {
     this.width = box.max.x - box.min.x;
     this.depth = box.max.z - box.min.z;
 
+    this._rootBasePosition = vrm.scene.position.clone();
+    this._rootBaseScale = vrm.scene.scale.clone();
+    this._reactionMotion = null;
+    if (this._speech) {
+      this._speech.active = false;
+      this._speech.level = 0;
+      this._speech.endReason = 'model_reloaded';
+    }
+
     // 全量缓存 54 根 humanoid 骨骼；动作层按需使用，缺骨不崩。
     const normalizedBones = vrm.humanoid?.normalizedHumanBones || {};
     for (const name of Object.keys(normalizedBones)) {
@@ -194,6 +257,7 @@ export class VRMAdapter {
       expressions: this.expressionNames,
       springBones: this._springBoneCount(vrm),
       animations: gltf.animations?.length ?? 0,
+      motion: this.motionPolicy,
     };
     this._applySpringBoneProfile(vrm);
 
@@ -330,6 +394,11 @@ export class VRMAdapter {
         shinLength: knee.distanceTo(ankle),
       };
     }
+
+    const hips = this.bones.hips;
+    if (hips) {
+      this._hipsRestWorld = hips.getWorldPosition(new THREE.Vector3());
+    }
   }
 
   _setBoneWorldQuaternion(bone, worldQuat) {
@@ -338,78 +407,140 @@ export class VRMAdapter {
     bone.quaternion.copy(parentWorld.invert().multiply(worldQuat.clone()));
   }
 
-  /**
-   * 极简两骨 IK：把脚踝钉在站立时的世界位置。
-   *
-   * 只对 recipe 标记了 footIk 的动作启用：髋部摆动时让膝盖
-   * 弯曲吸收位移，避免整个人像圆规一样带着脚滑。stomp / spin / faint 等
-   * 需要主动抬脚或整只旋转的动作不启用，保留作者意图。
-   */
-  _applyFootIk() {
-    if (!this.action?.recipe?.footIk) return;
-    const sides = ['left', 'right'];
+  _blendBoneWorldQuaternion(bone, worldQuat, alpha) {
+    if (!bone || alpha <= 0) return;
+    if (alpha >= 0.999) {
+      this._setBoneWorldQuaternion(bone, worldQuat);
+      return;
+    }
+    const parentWorld = new THREE.Quaternion();
+    bone.parent.getWorldQuaternion(parentWorld);
+    const desiredLocal = parentWorld.invert().multiply(worldQuat.clone());
+    bone.quaternion.slerp(desiredLocal, alpha);
+  }
+
+  _footPoleForward() {
     const forward = new THREE.Vector3()
       .subVectors(this.camera.position, this.vrm.scene.position);
     forward.y = 0;
     if (forward.lengthSq() < 1e-6) forward.set(0, 0, 1);
-    forward.normalize();
+    return forward.normalize();
+  }
 
-    for (const side of sides) {
+  _solveFootIkSide(side, data, target, forward, alpha = 1, lockOrientation = true) {
+    if (!data || alpha <= 0) return;
+
+    this.vrm.scene.updateMatrixWorld(true);
+    const hip = data.upper.getWorldPosition(new THREE.Vector3());
+    const delta = target.clone().sub(hip);
+    const distance = delta.length();
+    if (distance < 1e-5) return;
+    delta.normalize();
+
+    const minReach = Math.abs(data.thighLength - data.shinLength) + 0.002;
+    const maxReach = data.thighLength + data.shinLength - 0.002;
+    const reach = Math.max(minReach, Math.min(maxReach, distance));
+    const clampedTarget = hip.clone().addScaledVector(delta, reach);
+
+    // 膝盖朝相机方向弯，左右腿加一点外八，避免两条腿在正前方撞在一起。
+    const pole = forward.clone();
+    const sideOut = side === 'left' ? 0.18 : -0.18;
+    pole.add(new THREE.Vector3(sideOut, 0, 0)).normalize();
+    pole.addScaledVector(delta, -pole.dot(delta)).normalize();
+    if (pole.lengthSq() < 1e-6) pole.set(side === 'left' ? 0.2 : -0.2, 0, 1).normalize();
+
+    const along = (
+      data.thighLength * data.thighLength
+      - data.shinLength * data.shinLength
+      + reach * reach
+    ) / (2 * reach);
+    const height = Math.sqrt(Math.max(0, data.thighLength ** 2 - along ** 2));
+    const knee = hip.clone()
+      .addScaledVector(delta, along)
+      .addScaledVector(pole, height);
+
+    const lower = data.lower.getWorldPosition(new THREE.Vector3());
+    const currentThigh = lower.clone().sub(hip).normalize();
+    const wantedThigh = knee.clone().sub(hip).normalize();
+    const thighDelta = new THREE.Quaternion().setFromUnitVectors(currentThigh, wantedThigh);
+    const upperWorld = data.upper.getWorldQuaternion(new THREE.Quaternion());
+    this._blendBoneWorldQuaternion(
+      data.upper,
+      thighDelta.multiply(upperWorld),
+      alpha,
+    );
+
+    this.vrm.scene.updateMatrixWorld(true);
+    const newKnee = data.lower.getWorldPosition(new THREE.Vector3());
+    const newAnkle = data.foot.getWorldPosition(new THREE.Vector3());
+    const currentShin = newAnkle.clone().sub(newKnee).normalize();
+    const wantedShin = clampedTarget.clone().sub(newKnee).normalize();
+    const shinDelta = new THREE.Quaternion().setFromUnitVectors(currentShin, wantedShin);
+    const lowerWorld = data.lower.getWorldQuaternion(new THREE.Quaternion());
+    this._blendBoneWorldQuaternion(
+      data.lower,
+      shinDelta.multiply(lowerWorld),
+      alpha,
+    );
+
+    if (lockOrientation && data.footRestQuat) {
+      this._blendBoneWorldQuaternion(data.foot, data.footRestQuat.clone(), alpha);
+    }
+  }
+
+  /**
+   * 旧动作脚部 IK：只对 recipe 标记了 footIk 的动作全权重启用。
+   * stomp / spin / faint 等需要主动抬脚或整只旋转的动作不启用。
+   */
+  _applyFootIk() {
+    if (!this.action?.recipe?.footIk) return;
+    const forward = this._footPoleForward();
+    const lockOrientation = this.action.recipe.footOrientation !== false;
+    for (const side of ['left', 'right']) {
+      this._solveFootIkSide(
+        side,
+        this._footIk[side],
+        this._footIk[side]?.footRest,
+        forward,
+        1,
+        lockOrientation,
+      );
+    }
+  }
+
+  /**
+   * 待机重心 IK：只在 hips 离开中立位后逐渐介入。
+   * 回到中立位时权重淡出，避免在静止站姿上持续覆盖 VRoid 原始腿部旋转。
+   */
+  _applyIdleFootIk(delta) {
+    const enabled = Boolean(this.motionPolicy?.idleFootIk)
+      && !this.action
+      && !this._currentAction
+      && this._hipsRestWorld
+      && this.bones.hips;
+
+    if (!enabled) {
+      this._idleFootIkWeight = 0;
+      return;
+    }
+
+    this.vrm.scene.updateMatrixWorld(true);
+    const hipsWorld = this.bones.hips.getWorldPosition(new THREE.Vector3());
+    const shift = Math.hypot(
+      hipsWorld.x - this._hipsRestWorld.x,
+      hipsWorld.z - this._hipsRestWorld.z,
+    );
+    const enter = THREE.MathUtils.smoothstep(shift, 0.003, 0.012);
+    const blendLambda = 1 - Math.exp(-8 * Math.max(0, delta));
+    this._idleFootIkWeight += (enter - this._idleFootIkWeight) * blendLambda;
+
+    if (this._idleFootIkWeight < 0.01) return;
+
+    const forward = this._footPoleForward();
+    const alpha = this._idleFootIkWeight * 0.9;
+    for (const side of ['left', 'right']) {
       const data = this._footIk[side];
-      if (!data) continue;
-
-      this.vrm.scene.updateMatrixWorld(true);
-      const hip = data.upper.getWorldPosition(new THREE.Vector3());
-      const target = data.footRest.clone();
-      const delta = target.clone().sub(hip);
-      const distance = delta.length();
-      if (distance < 1e-5) continue;
-      delta.normalize();
-
-      const minReach = Math.abs(data.thighLength - data.shinLength) + 0.002;
-      const maxReach = data.thighLength + data.shinLength - 0.002;
-      const reach = Math.max(minReach, Math.min(maxReach, distance));
-      const clampedTarget = hip.clone().addScaledVector(delta, reach);
-
-      // 膝盖朝相机方向弯，左右腿加一点外八，避免两条腿在正前方撞在一起。
-      const pole = forward.clone();
-      const sideOut = side === 'left' ? 0.18 : -0.18;
-      pole.add(new THREE.Vector3(sideOut, 0, 0)).normalize();
-      pole.addScaledVector(delta, -pole.dot(delta)).normalize();
-      if (pole.lengthSq() < 1e-6) pole.set(side === 'left' ? 0.2 : -0.2, 0, 1).normalize();
-
-      const along = (
-        data.thighLength * data.thighLength
-        - data.shinLength * data.shinLength
-        + reach * reach
-      ) / (2 * reach);
-      const height = Math.sqrt(Math.max(0, data.thighLength ** 2 - along ** 2));
-      const knee = hip.clone()
-        .addScaledVector(delta, along)
-        .addScaledVector(pole, height);
-
-      const lower = data.lower.getWorldPosition(new THREE.Vector3());
-      const currentThigh = lower.clone().sub(hip).normalize();
-      const wantedThigh = knee.clone().sub(hip).normalize();
-      const thighDelta = new THREE.Quaternion().setFromUnitVectors(currentThigh, wantedThigh);
-      const upperWorld = data.upper.getWorldQuaternion(new THREE.Quaternion());
-      this._setBoneWorldQuaternion(data.upper, thighDelta.multiply(upperWorld));
-
-      this.vrm.scene.updateMatrixWorld(true);
-      const newKnee = data.lower.getWorldPosition(new THREE.Vector3());
-      const newAnkle = data.foot.getWorldPosition(new THREE.Vector3());
-      const currentShin = newAnkle.clone().sub(newKnee).normalize();
-      const wantedShin = clampedTarget.clone().sub(newKnee).normalize();
-      const shinDelta = new THREE.Quaternion().setFromUnitVectors(currentShin, wantedShin);
-      const lowerWorld = data.lower.getWorldQuaternion(new THREE.Quaternion());
-      this._setBoneWorldQuaternion(data.lower, shinDelta.multiply(lowerWorld));
-
-      // 脚踝位置锁住后，再把脚掌世界朝向拉回站立时的朝向。
-      // 不做这一步时，膝盖弯曲会带着鞋尖上下翘；默认对所有 footIk 动作生效，
-      // 单个 recipe 可用 footOrientation:false 关闭。
-      if (this.action?.recipe?.footOrientation !== false && data.footRestQuat) {
-        this._setBoneWorldQuaternion(data.foot, data.footRestQuat.clone());
-      }
+      this._solveFootIkSide(side, data, data?.footRest, forward, alpha, true);
     }
   }
 
@@ -436,18 +567,119 @@ export class VRMAdapter {
         orientationError: orientationError == null ? null : Math.round(orientationError * 10) / 10,
       };
     }
+
+    let hipsShift = null;
+    if (this._hipsRestWorld && this.bones.hips) {
+      const hips = this.bones.hips.getWorldPosition(new THREE.Vector3());
+      hipsShift = Math.round(Math.hypot(
+        hips.x - this._hipsRestWorld.x,
+        hips.z - this._hipsRestWorld.z,
+      ) * 1000) / 1000;
+    }
+
+    out.idleIk = {
+      enabled: Boolean(this.motionPolicy?.idleFootIk),
+      weight: Math.round(this._idleFootIkWeight * 1000) / 1000,
+      hipsShift,
+    };
     return out;
+  }
+
+  /**
+   * 播放只作用于模型根节点的短时反馈。
+   * 这些曲线不操作 humanoid 骨骼，因此不会触发跨模型骨骼轴向/IK 问题。
+   */
+  playReactionMotion(kind) {
+    if (!this.vrm || !this._rootBasePosition || !this._rootBaseScale) {
+      return { ok: false, reason: 'model_not_ready' };
+    }
+
+    const presets = {
+      // 戳头/手/身体：轻微“缩一下”。
+      soft: { duration: 0.34, hop: 0, squash: 0.014, stretch: 0 },
+      // 戳脸/连点/被拎起：很小的向上弹一下。
+      pop: { duration: 0.42, hop: this.height * 0.012, squash: 0.01, stretch: 0.006 },
+      // 放下：接地挤压回弹，不向下位移以免脚底穿地。
+      land: { duration: 0.3, hop: 0, squash: 0.02, stretch: 0 },
+    };
+    const preset = presets[kind];
+    if (!preset) return { ok: false, reason: 'unknown_motion', kind };
+
+    this._reactionMotion = {
+      kind,
+      start: this.time,
+      ...preset,
+    };
+    return { ok: true, kind, duration: preset.duration };
+  }
+
+  _resetReactionMotion() {
+    if (!this.vrm || !this._rootBasePosition || !this._rootBaseScale) return;
+    this.vrm.scene.position.copy(this._rootBasePosition);
+    this.vrm.scene.scale.copy(this._rootBaseScale);
+  }
+
+  _applyReactionMotion() {
+    const motion = this._reactionMotion;
+    if (!motion || !this.vrm || !this._rootBasePosition || !this._rootBaseScale) return;
+
+    const progress = (this.time - motion.start) / motion.duration;
+    if (progress >= 1) {
+      this._reactionMotion = null;
+      this._resetReactionMotion();
+      return;
+    }
+
+    const p = Math.max(0, progress);
+    // 半波正弦：开始和结束都自然回到基准，不残留偏移。
+    const envelope = Math.sin(Math.PI * p);
+    const hop = motion.hop * envelope;
+    const squash = motion.squash * envelope;
+    const stretch = motion.stretch * envelope;
+
+    this.vrm.scene.position.set(
+      this._rootBasePosition.x,
+      this._rootBasePosition.y + hop,
+      this._rootBasePosition.z,
+    );
+    this.vrm.scene.scale.set(
+      this._rootBaseScale.x * (1 + squash * 0.55 - stretch * 0.35),
+      this._rootBaseScale.y * (1 - squash + stretch),
+      this._rootBaseScale.z * (1 + squash * 0.55 - stretch * 0.35),
+    );
+  }
+
+  reactionMotionDebug() {
+    if (!this._reactionMotion) return { active: false };
+    const progress = clamp01(
+      (this.time - this._reactionMotion.start) / this._reactionMotion.duration,
+    );
+    return {
+      active: progress < 1,
+      kind: this._reactionMotion.kind,
+      progress: Math.round(progress * 1000) / 1000,
+    };
   }
 
   _buildAnimation() {
     this._mixer = new THREE.AnimationMixer(this.vrm.scene);
 
+    const idleStyle = this.motionPolicy.idleStyle || 'legacy-v1';
+    const isQuietIdle = idleStyle.startsWith('quiet-');
     const idleClip = buildIdleClip({
       duration: IDLE_DURATION,
       bones: this.bones,
       basePose: this.basePose,
       getRestQuat: (name) => this._restQuats[name],
-      amplitudeScale: this.outfit?.idle?.amplitudeScale ?? 1,
+      getRestPos: (name) => this.bones[name]?.position.clone(),
+      positionMetrics: {
+        // 约为目标身高的 1%，且只在策略允许脚部接地时生成位移。
+        hipsShiftAmplitude: this.motionPolicy.idleFootIk ? this.height * 0.01 : 0,
+      },
+      // A 批 quiet 系列使用自己的小幅曲线，不继承旧 JK 服装的活泼放大。
+      amplitudeScale: isQuietIdle ? 1 : (this.outfit?.idle?.amplitudeScale ?? 1),
+      motionScale: this.motionPolicy.idleAmplitudeScale ?? 1,
+      style: idleStyle,
     });
     this._idleAction = this._mixer.clipAction(idleClip);
     this._idleAction.setLoop(THREE.LoopRepeat, Infinity);
@@ -468,6 +700,51 @@ export class VRMAdapter {
       this._returnToIdle();
       this._scheduleNextAutonomous();
     });
+
+    this._vrma?.setRig({
+      mixer: this._mixer,
+      vrm: this.vrm,
+      modelName: this._modelSource,
+    });
+    this._vrma?.loadManifest().catch(() => {});
+  }
+
+  /**
+   * 手动播放清单中的 VRMA 小动作。
+   * 当前不做随机自动调度：先按 ID 逐模型验收，避免未验证素材干扰待机。
+   */
+  async playIdleVrma(id, options = {}) {
+    if (this.motionPolicy?.idleVrma !== true) {
+      return { ok: false, reason: 'tier_disabled' };
+    }
+    if (this._speech?.active) {
+      return { ok: false, reason: 'speech_active' };
+    }
+    this._idleMicro?.interrupt(this.time, 'vrma');
+    this.noteInteraction();
+    this._idleAction?.fadeOut(FADE_SECONDS);
+    const result = await this._vrma.play(id, {
+      fadeIn: FADE_SECONDS,
+      fadeOut: FADE_SECONDS,
+      tier: this.motionPolicy?.tier,
+      modelName: this._modelSource,
+      onFinish: (info = {}) => {
+        options.onFinish?.(info);
+        if (!info.interrupted) this._returnToIdle();
+        this._vrmaIdle?.markFinished(this.time, { interrupted: Boolean(info.interrupted) });
+      },
+    });
+    if (!result?.ok) {
+      this._returnToIdle();
+      this._vrmaIdle?.markFailed(this.time);
+    }
+    return result;
+  }
+
+  stopIdleVrma() {
+    const result = this._vrma?.stop(FADE_SECONDS) || { ok: false };
+    this._returnToIdle();
+    return result;
   }
 
   /** 把一份 recipe 编译成可播放的 clip entries；内置和自定义共用。 */
@@ -599,6 +876,7 @@ export class VRMAdapter {
 
   setExpression(name, weight = 0.8, hold = 1.5) {
     if (!this.resolveExpression(name)) return false;
+    this._idleMicro?.interrupt(this.time, 'manual_expression');
     this._manualExpression = {
       name,
       weight: clamp01(weight),
@@ -609,6 +887,8 @@ export class VRMAdapter {
 
   noteInteraction() {
     this._lastInteractionAt = this.time;
+    this._idleMicro?.noteInteraction(this.time);
+    if (this._vrma?.isPlaying?.()) this.stopIdleVrma();
     // 刚互动完先留一点“回神”时间，随后更快恢复自娱自乐。
     this._nextAutonomousAt = Math.max(
       this._nextAutonomousAt,
@@ -764,6 +1044,7 @@ export class VRMAdapter {
     const profileIdle = this.profile?.idleMotion;
     const profileConfig = profileIdle && typeof profileIdle === 'object' ? profileIdle : {};
     const enabled = PROCEDURAL_BREATH_ENABLED
+      && this.motionPolicy?.proceduralBreath === true
       && profileIdle !== false
       && profileConfig.breath !== false
       && outfitIdle.procedural !== false
@@ -781,6 +1062,34 @@ export class VRMAdapter {
     );
 
     this._idleMotion.configure({ enabled, breathScale, shoulderScale });
+  }
+
+  _configureIdleMicro() {
+    const profileConfig = this.profile?.idleMicro && typeof this.profile.idleMicro === 'object'
+      ? this.profile.idleMicro
+      : {};
+    const enabled = this.motionPolicy?.idleMicro === true
+      && profileConfig.enabled !== false;
+    this._idleMicro.configure({
+      enabled,
+      intervals: this.motionPolicy?.idleMicroInterval || {},
+    });
+    this._idleMicro.reset(this.time);
+    this._microState = { active: false, weight: 0, gaze: { x: 0, y: 0 }, head: { x: 0, y: 0, z: 0 } };
+    this._configureIdleVrma();
+  }
+
+  _configureIdleVrma() {
+    const profileConfig = this.profile?.idleVrma && typeof this.profile.idleVrma === 'object'
+      ? this.profile.idleVrma
+      : {};
+    const enabled = this.motionPolicy?.idleVrma === true
+      && profileConfig.enabled !== false;
+    this._vrmaIdle?.configure({
+      enabled,
+      ...(this.motionPolicy?.idleVrmaInterval || {}),
+    });
+    this._vrmaIdle?.reset(this.time);
   }
 
   lookAt(nx, ny) {
@@ -814,8 +1123,33 @@ export class VRMAdapter {
     this._lookOffsetTarget.set(look?.x || 0, look?.y || 0);
     this._lookOffset.lerp(this._lookOffsetTarget, 1 - Math.exp(-8 * delta));
 
-    const px = this._lookPointer.x + this._lookOffset.x;
-    const py = this._lookPointer.y + this._lookOffset.y;
+    // A 批原生模型在鼠标静止且没有动作时，让眼球做很小的无目的漂移。
+    // 只驱动 VRM LookAt 眼球目标，不写头/颈骨骼；用户移动鼠标后平滑让出控制权。
+    const pointerIdleFor = this.time - this._lastPointerAt;
+    const canDrift = Boolean(
+      this.motionPolicy?.gazeDrift
+      && pointerIdleFor > 4
+      && !this._currentAction,
+    );
+    this._idleGazeWeight ??= 0;
+    const gazeEase = 1 - Math.exp(-1.6 * delta);
+    this._idleGazeWeight += ((canDrift ? 1 : 0) - this._idleGazeWeight) * gazeEase;
+    const gazeWeight = this._idleGazeWeight;
+    const gazeX = gazeWeight * (
+      0.04 * Math.sin(this.time * 0.21)
+      + 0.016 * Math.sin(this.time * 0.43 + 1.7)
+    );
+    const gazeY = gazeWeight * (
+      0.02 * Math.sin(this.time * 0.27 + 0.6)
+      + 0.008 * Math.sin(this.time * 0.51)
+    );
+
+    const microWeight = this._microState?.weight || 0;
+    const microGazeX = (this._microState?.gaze?.x || 0) * microWeight;
+    const microGazeY = (this._microState?.gaze?.y || 0) * microWeight;
+
+    const px = this._lookPointer.x + this._lookOffset.x + gazeX + microGazeX;
+    const py = this._lookPointer.y + this._lookOffset.y + gazeY + microGazeY;
     this.lookTargetPos.set(px * 1.1, 1.2 + py * 0.45, 2.2);
     this.lookCurrent.lerp(this.lookTargetPos, 1 - Math.exp(-6 * delta));
     if (this.lookTarget) this.lookTarget.position.copy(this.lookCurrent);
@@ -834,6 +1168,106 @@ export class VRMAdapter {
       bones: this.bones,
       idleWeight: this._idleAction?.getEffectiveWeight?.() ?? 1,
     });
+  }
+
+  _updateIdleMicro() {
+    if (!this.vrm || !this._idleMicro) return;
+    const blocked = Boolean(
+      document.hidden
+      || this.action
+      || this._currentAction
+      || this._reactionMotion
+      || this._speech?.active
+      || this._vrma?.isPlaying?.(),
+    );
+    this._microState = this._idleMicro.update(this.time, {
+      blocked,
+      reason: blocked ? 'higher_priority' : '',
+      idleSeconds: this.time - this._lastInteractionAt,
+      pointerIdleSeconds: this.time - this._lastPointerAt,
+    });
+  }
+
+  _updateIdleVrma() {
+    if (!this._vrmaIdle || this.motionPolicy?.idleVrma !== true) return;
+    if (this._vrmaStarting || this._vrma?.isPlaying?.()) return;
+
+    const blocked = Boolean(
+      document.hidden
+      || this.action
+      || this._currentAction
+      || this._reactionMotion
+      || this._speech?.active,
+    );
+    const idleSeconds = this.time - this._lastInteractionAt;
+    const pointerIdleSeconds = this.time - this._lastPointerAt;
+    const id = this._vrmaIdle.update(this.time, {
+      blocked,
+      idleSeconds,
+      pointerIdleSeconds,
+      clips: this._vrma?.list?.() || [],
+      canPlay: (clipId) => this._vrma.canPlay(clipId, {
+        tier: this.motionPolicy?.tier,
+        modelName: this._modelSource,
+      }),
+    });
+
+    if (!id) return;
+    this._vrmaStarting = true;
+    this.playIdleVrma(id, { source: 'idle-director' })
+      .catch(() => {
+        this._vrmaIdle?.markFailed(this.time);
+      })
+      .finally(() => {
+        this._vrmaStarting = false;
+      });
+  }
+
+  /**
+   * 在 AnimationMixer 写入 head 后做一次性小角度叠加。
+   * 每帧 mixer 都会重写基础 quaternion，因此这里不会累积旋转；
+   * 只允许 normalized head，且角度由调度器关键帧和权重限制。
+   */
+  _applyIdleMicroHead() {
+    const state = this._microState;
+    if (
+      !this.vrm
+      || this.motionPolicy?.idleMicroHead !== true
+      || !state?.active
+      || state.weight <= 0.01
+    ) {
+      return;
+    }
+    const head = this.bones.head;
+    if (!head) return;
+
+    const w = state.weight;
+    this._microEuler.set(
+      (state.head?.x || 0) * w,
+      (state.head?.y || 0) * w,
+      (state.head?.z || 0) * w,
+      'XYZ',
+    );
+    this._microQuat.setFromEuler(this._microEuler);
+    head.quaternion.multiply(this._microQuat);
+  }
+
+  idleMicroDebug() {
+    return {
+      ...(this._idleMicro?.debug() || { enabled: false }),
+      headEnabled: this.motionPolicy?.idleMicroHead === true,
+      weight: Math.round((this._microState?.weight || 0) * 1000) / 1000,
+      gaze: this._microState?.gaze || { x: 0, y: 0 },
+      head: this._microState?.head || { x: 0, y: 0, z: 0 },
+    };
+  }
+
+  idleVrmaDebug() {
+    return {
+      ...(this._vrmaIdle?.debug() || { enabled: false }),
+      starting: this._vrmaStarting === true,
+      library: this._vrma?.debug?.() || { count: 0, current: null },
+    };
   }
 
   _updateActionFx(action) {
@@ -860,6 +1294,64 @@ export class VRMAdapter {
 
   clearLip() {
     this._lipWeights = null;
+  }
+
+  _resolveSpeechExpression(emotion) {
+    const value = String(emotion || '').trim().toLowerCase();
+    if (value === 'happy' || value === 'excited' || value === 'shy') return 'happy';
+    if (value === 'sad' || value === 'tired') return 'sad';
+    if (value === 'angry' || value === 'annoyed') return 'angry';
+    if (value === 'surprised' || value === 'startled') return 'surprised';
+    if (value === 'calm' || value === 'neutral') return 'neutral';
+    return null;
+  }
+
+  beginSpeech({ emotion = null, source = 'audio', weight } = {}) {
+    this._idleMicro?.interrupt(this.time, 'speech');
+    if (this._vrma?.isPlaying?.()) this.stopIdleVrma();
+    const expression = this._resolveSpeechExpression(emotion);
+    const presetWeight = expression === 'sad'
+      ? 0.7
+      : expression === 'happy'
+        ? 0.76
+        : 0.62;
+    this._speech = {
+      active: true,
+      emotion: expression,
+      rawEmotion: emotion || null,
+      source: String(source || 'audio').slice(0, 32),
+      startedAt: this.time,
+      endedAt: 0,
+      endReason: null,
+      level: 0,
+      expressionWeight: clamp01(Number(weight) || presetWeight),
+    };
+    return this.speechDebug();
+  }
+
+  endSpeech(reason = 'ended') {
+    if (!this._speech?.active) return this.speechDebug();
+    this._speech.active = false;
+    this._speech.level = 0;
+    this._speech.endedAt = this.time;
+    this._speech.endReason = String(reason || 'ended').slice(0, 32);
+    return this.speechDebug();
+  }
+
+  speechDebug() {
+    if (!this._speech) return { active: false };
+    return {
+      active: Boolean(this._speech.active),
+      emotion: this._speech.emotion,
+      rawEmotion: this._speech.rawEmotion || null,
+      source: this._speech.source || null,
+      level: Math.round((this._speech.level || 0) * 1000) / 1000,
+      expressionWeight: this._speech.expressionWeight,
+      endReason: this._speech.endReason,
+      duration: this._speech.startedAt
+        ? Math.max(0, this.time - this._speech.startedAt)
+        : 0,
+    };
   }
 
   playAction(actionId, opts = {}) {
@@ -1053,6 +1545,21 @@ export class VRMAdapter {
       primary = { name: this._actionExpression.name, weight: this._actionExpression.weight };
     } else if (this._manualExpression) {
       primary = { name: this._manualExpression.name, weight: this._manualExpression.weight };
+    } else if (this._speech?.active && this._speech.emotion) {
+      primary = {
+        name: this._speech.emotion,
+        weight: this._speech.expressionWeight || 0.7,
+      };
+    } else if (
+      this._microState?.active
+      && this._microState.weight > 0.02
+      && this._microState.expression?.name
+    ) {
+      primary = {
+        name: this._microState.expression.name,
+        // director 的 expression.weight 已包含淡入淡出包络，不能再乘总权重。
+        weight: clamp01(this._microState.expression.weight),
+      };
     } else {
       primary = { name: this._emotionName, weight: this._emotionWeight };
     }
@@ -1099,8 +1606,23 @@ export class VRMAdapter {
     const lipSum = this._lipWeights
       ? VISEMES.reduce((s, v) => s + (Number(this._lipWeights[v]) || 0), 0)
       : 0;
+    const mouthLevel = clamp01(lipSum / 0.55);
     const speakingMouth = lipSum > 0.02 || this._mouthWeight > 0.02;
-    const speakTarget = speakingMouth ? 0.35 : 1;
+
+    // 说话期间不能让 Fcl_ALL_* 整脸 morph 与元音 morph 同时大幅叠加。
+    // 有声段压到约 0.32；句中停顿/轻声时放宽到约 0.58，让情绪表情回来。
+    // 非语音的假嘴型仍沿用旧的固定安全值。
+    let speakTarget = 1;
+    if (this._speech?.active) {
+      speakTarget = 0.58 - 0.26 * mouthLevel;
+      this._speech.level += (mouthLevel - this._speech.level) * Math.min(1, delta * 14);
+    } else {
+      speakTarget = speakingMouth ? 0.35 : 1;
+      if (this._speech) {
+        this._speech.level += (0 - this._speech.level) * Math.min(1, delta * 10);
+      }
+    }
+
     this._speakMul ??= 1;
     this._speakMul += (speakTarget - this._speakMul) * Math.min(1, delta * 12);
     const exprMul = this._speakMul;
@@ -1145,10 +1667,15 @@ export class VRMAdapter {
     this.time += delta;
 
     this._updateAutonomousIdle();
+    this._updateIdleMicro();
+    this._updateIdleVrma();
     this._mixer?.update(delta);
     this._updateGazeTarget(delta);
     this._applyIdleMotion(delta);
+    this._applyIdleMicroHead();
     this._applyFootIk();
+    this._applyIdleFootIk(delta);
+    this._applyReactionMotion();
 
     if (this.action) {
       this.action.time += delta;

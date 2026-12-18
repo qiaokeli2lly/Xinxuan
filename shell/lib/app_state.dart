@@ -265,7 +265,11 @@ class AppState extends ChangeNotifier {
       if (msg.action.isNotEmpty) {
         unawaited(_dispatchActionTimeline({'action_id': msg.action}));
       }
-      await _streamSentences(msg.reply, generation);
+      await _streamSentences(
+        msg.reply,
+        generation,
+        speechTurnId: msg.speechTurnId,
+      );
     } catch (e) {
       // 连接被拒 / Socket 错误：切换离线状态，静默重连
       final isSocket = e.toString().contains('SocketException') ||
@@ -387,7 +391,11 @@ class AppState extends ChangeNotifier {
           _messages[thinkingIndex].isThinking) {
         _messages.removeAt(thinkingIndex);
       }
-      await _streamSentences(resp.reply, generation);
+      await _streamSentences(
+        resp.reply,
+        generation,
+        speechTurnId: resp.speechTurnId,
+      );
     } catch (e) {
       if (generation != _replyGeneration) return;
       // 删除 thinking 占位符
@@ -414,11 +422,18 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 把 `|||` 分隔的回复逐句追加到消息列表，句间随机停顿 1.0~1.5 秒。
+  /// 把 `|||` 分隔的回复逐句追加到消息列表。
+  ///
+  /// 有语音队列 ID 时，下一句优先等 3D 端播完当前句；角色窗不可用、
+  /// 超时或旧后端没有进度时，回退到 1.0~1.5 秒随机停顿。
   ///
   /// 通过 [_replyGeneration] 实现安全中断：用户发新消息时代次自增，
   /// 旧的追加循环会在下一次检查时直接返回，不会把过期回复塞进列表。
-  Future<void> _streamSentences(String reply, int generation) async {
+  Future<void> _streamSentences(
+    String reply,
+    int generation, {
+    String speechTurnId = '',
+  }) async {
     final sentences = reply
         .split('|||')
         .map((s) => s.trim())
@@ -431,11 +446,70 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       // 每加一句触发一次 UI 回调（打字机节奏）。
       onReplyChunk?.call();
-      if (i != sentences.length - 1) {
+
+      if (i == sentences.length - 1) continue;
+
+      final aligned = await _waitForSpeechSentence(
+        speechTurnId: speechTurnId,
+        completedSeq: i,
+        generation: generation,
+      );
+      if (generation != _replyGeneration) return;
+
+      if (!aligned) {
         final delayMs = 1000 + _random.nextInt(500);
         await Future.delayed(Duration(milliseconds: delayMs));
       }
     }
+  }
+
+  /// 轮询 8011 语音队列，直到 [completedSeq] 对应句子播放/跳过完成。
+  ///
+  /// 返回 false 表示无法对齐，调用方应使用时间兜底；不把网络异常抛进聊天主链路。
+  Future<bool> _waitForSpeechSentence({
+    required String speechTurnId,
+    required int completedSeq,
+    required int generation,
+  }) async {
+    if (speechTurnId.isEmpty) return false;
+
+    const pollInterval = Duration(milliseconds: 160);
+    final matchDeadline = DateTime.now().add(const Duration(seconds: 5));
+    Map<String, dynamic>? state;
+    bool matched = false;
+
+    while (DateTime.now().isBefore(matchDeadline)) {
+      if (generation != _replyGeneration) return false;
+      state = await petChar.speechState();
+      if (state == null) return false;
+      if (state['turnId'] == speechTurnId) {
+        matched = true;
+        break;
+      }
+      await Future.delayed(pollInterval);
+    }
+    if (!matched) return false;
+
+    final completionDeadline = DateTime.now().add(const Duration(seconds: 20));
+    while (DateTime.now().isBefore(completionDeadline)) {
+      if (generation != _replyGeneration) return false;
+
+      final current = state ?? await petChar.speechState();
+      if (current == null) return false;
+      if (current['turnId'] != speechTurnId) return false;
+
+      final done = (current['completedSeq'] as num?)?.toInt() ?? -1;
+      if (done >= completedSeq) return true;
+
+      // 队列空闲但序号未推进，通常是 skipped 事件丢失；不要无限等待。
+      if (current['status'] == 'idle' && current['seq'] == null) {
+        return false;
+      }
+
+      await Future.delayed(pollInterval);
+      state = null;
+    }
+    return false;
   }
 
   void toggleClickThrough() {

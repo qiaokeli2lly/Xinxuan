@@ -51,9 +51,14 @@ contextBridge.exposeInMainWorld('petAPI', {
     return () => ipcRenderer.removeListener('pet-speak', handler);
   },
   onSpeakAudio: (callback) => {
-    const handler = (_event, url) => callback(url);
+    const handler = (_event, payload) => callback(payload);
     ipcRenderer.on('pet-speak-audio', handler);
     return () => ipcRenderer.removeListener('pet-speak-audio', handler);
+  },
+  onSpeechEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('pet-speech-event', handler);
+    return () => ipcRenderer.removeListener('pet-speech-event', handler);
   },
   onEmotion: (callback) => {
     const handler = (_event, data) => callback(data);

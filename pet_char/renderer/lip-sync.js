@@ -120,6 +120,15 @@ export class LipSyncPlayer {
     this._cleanupAudio();
   }
 
+  // 被队列主动打断时走结束回调，让等待 ended 的播放 Promise 能释放。
+  cancel() {
+    if (this.active || this.audio) {
+      this._finish(false);
+    } else {
+      this.stop();
+    }
+  }
+
   _resetWeights() {
     for (const k of VISEMES) this.weights[k] = 0;
     this._level = 0;

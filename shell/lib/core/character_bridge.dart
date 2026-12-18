@@ -57,6 +57,7 @@ class PetCharBridge {
   Uri get _musicNextUri => Uri.parse('http://127.0.0.1:$port/music/next');
   Uri get _musicVolumeUri => Uri.parse('http://127.0.0.1:$port/music/volume');
   Uri get _musicStateUri => Uri.parse('http://127.0.0.1:$port/music/state');
+  Uri get _speechStateUri => Uri.parse('http://127.0.0.1:$port/speech/state');
   Uri get _musicDirUri => Uri.parse('http://127.0.0.1:$port/music/dir');
   Uri get _musicOpenFolderUri =>
       Uri.parse('http://127.0.0.1:$port/music/open-folder');
@@ -186,6 +187,23 @@ class PetCharBridge {
       if (response.statusCode != 200) return null;
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       return body is Map ? Map<String, dynamic>.from(body) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 当前语音队列状态；角色窗未启动或接口不可用时返回 null。
+  Future<Map<String, dynamic>?> speechState() async {
+    try {
+      final response = await http
+          .get(_speechStateUri)
+          .timeout(const Duration(milliseconds: 700));
+      if (response.statusCode != 200) return null;
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (body is Map && body['ok'] == true && body['data'] is Map) {
+        return Map<String, dynamic>.from(body['data'] as Map);
+      }
+      return null;
     } catch (_) {
       return null;
     }

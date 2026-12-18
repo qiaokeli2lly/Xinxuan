@@ -66,7 +66,11 @@ async def synthesize(req: SynthRequest):
         return {"ok": False, "url": "", "reason": "tts_unavailable_or_failed"}
 
     if req.broadcast:
-        await tts_service.notify_character_speak(url)
+        await tts_service.notify_character_speak(
+            url,
+            emotion=req.emotion,
+            source="synthesize_api",
+        )
 
     return {"ok": True, "url": tts_service.absolute_url(url)}
 

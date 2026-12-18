@@ -24,6 +24,9 @@ class ChatResponse {
   /// 图片理解结果（有图时回填）。
   final String imageSummary;
 
+  /// 本轮逐句语音队列 ID，用于文字与 3D 播放进度对齐。
+  final String speechTurnId;
+
   ChatResponse({
     required this.reply,
     required this.sessionId,
@@ -34,6 +37,7 @@ class ChatResponse {
     this.music = '',
     this.musicTrack = '',
     this.imageSummary = '',
+    this.speechTurnId = '',
   });
 
   factory ChatResponse.fromJson(Map<String, dynamic> json) {
@@ -48,6 +52,7 @@ class ChatResponse {
       music: json['music'] as String? ?? '',
       musicTrack: json['music_track'] as String? ?? '',
       imageSummary: json['image_summary'] as String? ?? '',
+      speechTurnId: json['speech_turn_id'] as String? ?? '',
     );
   }
 }
@@ -62,6 +67,9 @@ class ProactiveMessage {
   /// 主动开口时伴随的动作 ID（如 peek / wave / smile）
   final String action;
 
+  /// 本轮逐句语音队列 ID。
+  final String speechTurnId;
+
   ProactiveMessage({
     required this.hasMessage,
     this.reply = '',
@@ -69,6 +77,7 @@ class ProactiveMessage {
     this.padP = 0.0,
     this.padA = 0.0,
     this.action = '',
+    this.speechTurnId = '',
   });
 
   factory ProactiveMessage.fromJson(Map<String, dynamic> json) {
@@ -79,6 +88,7 @@ class ProactiveMessage {
       padP: (json['pad_p'] as num?)?.toDouble() ?? 0.0,
       padA: (json['pad_a'] as num?)?.toDouble() ?? 0.0,
       action: json['action'] as String? ?? '',
+      speechTurnId: json['speech_turn_id'] as String? ?? '',
     );
   }
 }

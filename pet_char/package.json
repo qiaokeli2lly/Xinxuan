@@ -7,11 +7,14 @@
   "scripts": {
     "build": "esbuild renderer/app.js --bundle --format=esm --outfile=renderer/bundle.js --target=chrome130",
     "start": "npm run build && electron .",
+    "check:idle-micro": "node --experimental-detect-module scripts/check-idle-micro.mjs",
+    "check:vrma-idle": "node --experimental-detect-module scripts/check-vrma-idle.mjs",
     "pack": "npm run build && node scripts/pack-portable.js",
     "dist": "npm run pack"
   },
   "dependencies": {
     "@pixiv/three-vrm": "3.6.1",
+    "@pixiv/three-vrm-animation": "3.6.1",
     "three": "0.187.0"
   },
   "devDependencies": {

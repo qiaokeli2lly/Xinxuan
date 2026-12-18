@@ -39,7 +39,7 @@ export class TouchVoice {
       if (!res.ok) return;
       const data = await res.json();
       if (data && data.ok && data.url) {
-        await this.play(data.url);
+        await this.play(data.url, { emotion: emotion || null, source: 'touch' });
       }
     } catch (_) {
       // 后端未启动 / 网络异常时，气泡仍在，只是不发声。

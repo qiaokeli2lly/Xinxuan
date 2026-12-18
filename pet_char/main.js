@@ -31,8 +31,12 @@ const SMOKE_DELAY = Number((process.argv.find((a) => a.startsWith('--smoke-delay
 const DESKTOP_CAPTURE = process.argv.includes('--desktop-capture');
 const ROOT = __dirname;
 const { createModelLibrary, USER_MODELS_PREFIX } = require('./model-library');
+const { createMotionLibrary, USER_MOTIONS_PREFIX } = require('./motion-library');
 const modelLibrary = createModelLibrary({
   root: ROOT,
+  getUserDataDir: () => app.getPath('userData'),
+});
+const motionLibrary = createMotionLibrary({
   getUserDataDir: () => app.getPath('userData'),
 });
 const WIN_W = 480;
@@ -277,7 +281,9 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.vrm': 'model/gltf-binary',
+  '.vrma': 'model/gltf-binary',
   '.glb': 'model/gltf-binary',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -317,6 +323,24 @@ function servePetProtocol(request) {
       const ext = path.extname(userFile).toLowerCase();
       return new Response(data, {
         headers: { 'content-type': MIME[ext] || 'application/octet-stream' },
+      });
+    } catch (_) {
+      return new Response('not found', { status: 404 });
+    }
+  }
+
+  // 用户导入的 VRMA 动作位于 userData/motions，同样禁止路径穿越。
+  if (url.pathname.startsWith(USER_MOTIONS_PREFIX)) {
+    const motionFile = motionLibrary.resolveRequestPath(url.pathname);
+    if (!motionFile) return new Response('forbidden', { status: 403 });
+    try {
+      const data = fs.readFileSync(motionFile);
+      const ext = path.extname(motionFile).toLowerCase();
+      return new Response(data, {
+        headers: {
+          'content-type': MIME[ext] || 'application/octet-stream',
+          'cache-control': 'no-cache',
+        },
       });
     } catch (_) {
       return new Response('not found', { status: 404 });
@@ -1230,6 +1254,52 @@ function startControlServer() {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/vrma/list') {
+      send(200, {
+        ok: true,
+        category: 'idle',
+        clips: motionLibrary.listClips('idle'),
+      });
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/vrma/play') {
+      const body = req.method === 'POST' ? await readBody(req).catch(() => ({})) : {};
+      const vrmaId = String(body.id || url.searchParams.get('id') || '');
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(vrmaId)) {
+        send(400, { ok: false, error: 'invalid_vrma_id' });
+        return;
+      }
+      if (!win || win.isDestroyed() || !win.isVisible()) {
+        send(409, { ok: false, error: 'window_hidden' });
+        return;
+      }
+      try {
+        const raw = await win.webContents.executeJavaScript(
+          `(async () => JSON.stringify(await window.pet.playVrma(${JSON.stringify(vrmaId)})))()`,
+          true,
+        );
+        const result = JSON.parse(raw || '{}');
+        send(result.ok ? 200 : 409, result);
+      } catch (err) {
+        send(500, { ok: false, error: String(err?.message || err) });
+      }
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/vrma/stop') {
+      if (win && !win.isDestroyed()) {
+        try {
+          await win.webContents.executeJavaScript(
+            'JSON.stringify(window.pet.stopVrma ? window.pet.stopVrma() : {ok:false})',
+            true,
+          );
+        } catch (_) {}
+      }
+      send(200, { ok: true });
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/speak') {
       const body = await readBody(req);
       const text = String(body.text || url.searchParams.get('text') || '').slice(0, 500);
@@ -1241,6 +1311,20 @@ function startControlServer() {
     if (req.method === 'POST' && url.pathname === '/speak-audio') {
       const body = await readBody(req);
       const audioUrl = String(body.url || '').slice(0, 500);
+      const allowedEmotions = new Set([
+        'happy', 'sad', 'excited', 'tired', 'calm', 'shy', 'neutral',
+      ]);
+      const emotion = allowedEmotions.has(String(body.emotion || ''))
+        ? String(body.emotion)
+        : null;
+      const source = String(body.source || 'chat').replace(/[^\w:-]/g, '_').slice(0, 32);
+      const turnId = /^[A-Za-z0-9_-]{1,64}$/.test(String(body.turnId || ''))
+        ? String(body.turnId)
+        : null;
+      const seq = Number.isInteger(body.seq) && body.seq >= 0 && body.seq <= 99
+        ? body.seq
+        : null;
+      const text = String(body.text || '').slice(0, 300);
       let allowed = false;
       try {
         const u = new URL(audioUrl);
@@ -1252,8 +1336,52 @@ function startControlServer() {
         send(400, { ok: false, error: 'invalid_tts_url' });
         return;
       }
-      if (win && !win.isDestroyed()) win.webContents.send('pet-speak-audio', audioUrl);
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('pet-speak-audio', {
+          url: audioUrl, emotion, source, turnId, seq, text,
+        });
+      }
+      send(200, { ok: true, emotion, source, turnId, seq });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/speech-event') {
+      const body = await readBody(req);
+      const event = body.event === 'skipped' ? 'skipped' : null;
+      const turnId = /^[A-Za-z0-9_-]{1,64}$/.test(String(body.turnId || ''))
+        ? String(body.turnId)
+        : null;
+      const seq = Number.isInteger(body.seq) && body.seq >= 0 && body.seq <= 99
+        ? body.seq
+        : null;
+      if (!event || !turnId || seq === null) {
+        send(400, { ok: false, error: 'invalid_speech_event' });
+        return;
+      }
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('pet-speech-event', {
+          event,
+          turnId,
+          seq,
+          emotion: String(body.emotion || '').slice(0, 32),
+          source: String(body.source || 'chat').slice(0, 32),
+        });
+      }
       send(200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/speech/state') {
+      try {
+        const data = win && !win.isDestroyed()
+          ? await win.webContents.executeJavaScript(
+              'window.pet && window.pet.speechState ? window.pet.speechState() : { status: "unavailable" }',
+            )
+          : { status: 'window_closed' };
+        send(200, { ok: true, data });
+      } catch (err) {
+        send(500, { ok: false, error: String(err.message || err) });
+      }
       return;
     }
 

@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import re
 import time
+import uuid
 from pathlib import Path
 
 import httpx
@@ -372,42 +373,147 @@ def absolute_url(relative_url: str) -> str:
     return f"http://127.0.0.1:{settings.pet_core_port}{relative_url}"
 
 
-async def notify_character_speak(relative_url: str) -> None:
-    """通知 3D 角色窗播放音频并驱动口型；角色窗没开就静默跳过。"""
-    url = absolute_url(relative_url)
-    if not url:
-        return
+SPEECH_EMOTIONS = {"happy", "sad", "excited", "tired", "calm", "shy", "neutral"}
+_SPEECH_TURN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def new_turn_id() -> str:
+    """生成一轮回复的语音队列 ID（不含用户隐私，仅用于本地播放对齐）。"""
+    return uuid.uuid4().hex
+
+
+def normalize_turn_id(turn_id: str | None) -> str | None:
+    if not turn_id:
+        return None
+    value = str(turn_id).strip()
+    return value if _SPEECH_TURN_RE.fullmatch(value) else None
+
+
+def split_reply_for_speech(reply: str) -> list[str]:
+    """按聊天协议的 ||| 拆句；序号必须与 Flutter _streamSentences 保持一致。"""
+    return [part.strip() for part in str(reply or "").split("|||") if part.strip()]
+
+
+def normalize_speech_emotion(emotion: str | None) -> str | None:
+    """只把稳定的情绪标签传给角色窗；未知值交由渲染端回退到持续心境。"""
+    if not emotion:
+        return None
+    value = str(emotion).strip().lower()
+    return value if value in SPEECH_EMOTIONS else None
+
+
+def _speech_meta(
+    emotion: str | None = None,
+    source: str = "chat",
+    turn_id: str | None = None,
+    seq: int | None = None,
+    text: str | None = None,
+) -> dict:
+    payload = {"source": str(source or "chat")[:32]}
+    normalized_emotion = normalize_speech_emotion(emotion)
+    if normalized_emotion:
+        payload["emotion"] = normalized_emotion
+    normalized_turn = normalize_turn_id(turn_id)
+    if normalized_turn:
+        payload["turnId"] = normalized_turn
+    if isinstance(seq, int) and 0 <= seq <= 99:
+        payload["seq"] = seq
+    if text:
+        payload["text"] = str(text)[:300]
+    return payload
+
+
+async def _post_character(path: str, payload: dict) -> None:
     try:
         async with httpx.AsyncClient(timeout=1.2) as client:
             await client.post(
-                f"{settings.pet_char_base_url}/speak-audio",
-                json={"url": url},
+                f"{settings.pet_char_base_url}{path}",
+                json=payload,
             )
     except Exception:
         # 3D 窗未启动 / 正在重启都属于正常情况。
         pass
 
 
-async def speak_reply(reply: str, emotion: str | None = None) -> str:
-    """合成并推送一整条回复给角色窗。供后台任务调用，永不抛异常。
+async def notify_character_speak(
+    relative_url: str,
+    emotion: str | None = None,
+    source: str = "chat",
+    turn_id: str | None = None,
+    seq: int | None = None,
+    text: str | None = None,
+) -> None:
+    """通知 3D 角色窗播放一段音频并驱动口型；角色窗没开就静默跳过。"""
+    url = absolute_url(relative_url)
+    if not url:
+        return
+    payload = {"url": url}
+    payload.update(_speech_meta(emotion, source, turn_id, seq, text))
+    await _post_character("/speak-audio", payload)
+
+
+async def notify_speech_event(
+    event: str,
+    *,
+    turn_id: str | None = None,
+    seq: int | None = None,
+    emotion: str | None = None,
+    source: str = "chat",
+) -> None:
+    """通知无音频句子的队列状态（如合成跳过），供前端文字节奏对齐。"""
+    if event not in {"skipped", "turn_cancelled"}:
+        return
+    payload = {"event": event}
+    payload.update(_speech_meta(emotion, source, turn_id, seq))
+    await _post_character("/speech-event", payload)
+
+
+async def speak_reply(
+    reply: str,
+    emotion: str | None = None,
+    turn_id: str | None = None,
+    source: str = "chat",
+) -> list[str]:
+    """按 ||| 逐句合成并顺序推送给角色窗；供后台任务调用，永不抛异常。
 
     emotion 为 happy/sad/excited/tired/calm 等标签，用于 L0 韵律偏移。
-    返回绝对音频 URL（失败返回空串）。
+    返回成功推送的绝对音频 URL 列表。
     """
+    urls: list[str] = []
+    normalized_turn = normalize_turn_id(turn_id) or new_turn_id()
     try:
         voice, rate, pitch = resolve_prosody(emotion)
-        relative = await synthesize(
-            reply,
-            voice=voice,
-            rate=rate,
-            pitch=pitch,
-            emotion=emotion,
-        )
-        if not relative:
-            return ""
-        absolute = absolute_url(relative)
-        await notify_character_speak(relative)
-        return absolute
+        sentences = split_reply_for_speech(reply)
+        for seq, sentence in enumerate(sentences):
+            relative = await synthesize(
+                sentence,
+                voice=voice,
+                rate=rate,
+                pitch=pitch,
+                emotion=emotion,
+            )
+            if relative:
+                absolute = absolute_url(relative)
+                urls.append(absolute)
+                await notify_character_speak(
+                    relative,
+                    emotion=emotion,
+                    source=source,
+                    turn_id=normalized_turn,
+                    seq=seq,
+                    text=sentence,
+                )
+            else:
+                # 纯表情/清理后为空/合成失败：通知队列该序号结束，
+                # 避免 Flutter 一直等待真实音频进度。
+                await notify_speech_event(
+                    "skipped",
+                    turn_id=normalized_turn,
+                    seq=seq,
+                    emotion=emotion,
+                    source=source,
+                )
+        return urls
     except Exception as e:  # 后台任务不能炸
         print(f"[tts] speak_reply 失败: {e}")
-        return ""
+        return urls
