@@ -1240,7 +1240,7 @@ function startControlServer() {
         send(400, { ok: false, error: 'unknown_action', action_id: actionId });
         return;
       }
-      // 用户把 3D 窗收到托盘时，动作应回退给旧 Live2D，而不是播给隐藏窗口。
+      // 3D 窗收到托盘时不应播放动作：直接拒绝，不向隐藏窗口派发。
       if (!win || win.isDestroyed() || !win.isVisible()) {
         send(409, { ok: false, error: 'window_hidden' });
         return;

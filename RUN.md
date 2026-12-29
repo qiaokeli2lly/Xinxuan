@@ -23,7 +23,16 @@
 
 1. 配置密钥（二选一）：
    - 环境变量：`setx DEEPSEEK_API_KEY "sk-..."` 后重开终端；
-   - 或在 `core/.env.local` 写一行：`DEEPSEEK_API_KEY=sk-...`。
+   - 或复制 `core/.env.example` 为 `core/.env.local`，填写真实值（不要提交 `.env.local`）。
+   
+   各变量用途：
+
+   | 变量 | 是否必需 | 用途 |
+   |---|---|---|
+   | `DEEPSEEK_API_KEY` | 必需 | 对话 / 记忆 / 动作规划 |
+   | `DOUBAO_SPEECH_API_KEY`（或系统环境变量 `Speech-API-KEY`） | 可选 | 火山引擎豆包语音 2.0；不填则只用 edge-tts |
+   | `DASHSCOPE_API_KEY` 或 `ALIYUN_API_KEY` | 可选 | 阿里云百炼识图（qwen3-vl-plus）；不填则尝试本机 Ollama |
+   | `TTS_VOICE` / `TTS_RATE` / `TTS_PITCH` | 可选 | 默认音色、语速、音调 |
 2. 双击根目录 **`start_pet.bat`**。
 
 脚本会按顺序启动后端、角色窗、聊天壳，已在运行的部分自动跳过；日志在 `tmp/start_pet.log`。

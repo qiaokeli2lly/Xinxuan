@@ -4,6 +4,14 @@
 
 角色层是 **Electron + three.js + @pixiv/three-vrm + VRM**。Live2D 旧链路已退役并归档到 `docs/archive_2026-12-10/`。当前动作策略以“标准 VRM/VRMA + 安全微表演 + 可打断反应”为主，不再让未按模型验证的手写全身骨骼曲线自主轮播。
 
+## 当前版本截图（2026-12-29 本机实测）
+
+| 待机 | VRMA 闲置动作（V 字手势） | 情绪表情（happy） |
+|---|---|---|
+| ![3D 待机](docs/screenshots/3d_idle.png) | ![VRMA V 字手势](docs/screenshots/3d_vrma_peace.png) | ![happy 表情](docs/screenshots/3d_emotion_happy.png) |
+
+> 演示录屏/GIF 由项目作者另行补充；测试与性能记录见 [测试与性能记录_2026-12-29](docs/测试与性能记录_2026-12-29.md)。
+
 ## 现在能做什么
 
 - **3D 角色窗**：480×720 透明、无边框、置顶、逐像素鼠标穿透、可拖动，支持鼠标移动调整观察角度
@@ -40,7 +48,7 @@
 
 启动日志写在 `tmp/start_pet.log`，如果没看到角色窗，先看这个文件。
 
-需要环境变量 `DEEPSEEK_API_KEY`；也可写入 `core/.env.local`。
+需要环境变量 `DEEPSEEK_API_KEY`；也可复制 `core/.env.example` 为 `core/.env.local` 填真实值（不要提交 `.env.local`）。豆包语音 / DashScope 识图密钥可选，详见 `RUN.md`。
 
 角色层只有 3D 一条链路，没有 2D 回滚开关。
 
@@ -99,7 +107,7 @@ Invoke-RestMethod http://127.0.0.1:8011/health
 Invoke-RestMethod http://127.0.0.1:8011/debug
 Invoke-RestMethod http://127.0.0.1:8011/perf
 Invoke-RestMethod "http://127.0.0.1:8011/action?name=wave"
-Invoke-RestMethod http://127.0.0.1:8011/screenshot   # 把当前画面存到 pet_char/tmp/pet-shot.png
+Invoke-RestMethod http://127.0.0.1:8011/screenshot   # 返回 JSON 里的 path 才是实际截图路径（源码运行在 pet_char/tmp/，便携版在 dist/.../resources/app/tmp/）
 Invoke-RestMethod http://127.0.0.1:8011/window/position -Method Post -Body '{"x":650,"y":10}' -ContentType application/json
 Invoke-RestMethod http://127.0.0.1:8011/music/list
 Invoke-RestMethod http://127.0.0.1:8011/music/play -Method Post -Body '{"track":"霓虹泡泡"}' -ContentType application/json
@@ -133,15 +141,18 @@ VRMA 素材、用户模型和音乐均位于本机用户目录或外部素材目
 | POST | `/tts/synthesize` | 文本转语音（合成前做韵律整理） |
 | POST | `/system/backup` | 立即备份数据库与向量库（仅本机） |
 
-## 性能基线（2026-12-10）
+## 性能基线（2026-12-29）
 
-480×720 / DPR 1.5：
+测试条件：Windows 本机、Intel UHD 核显（ANGLE/D3D11）、480×720 窗口 / DPR 1.5（实际绘制缓冲 432×648）、当前活动模型为 VRoid 衍生 `JKxiaof_navy_gold_v2.vrm`（54 根 humanoid 骨、67 组弹簧骨）、`npm run pack` 便携版运行。
 
-- 启动到 `model_ready` 约 **1330ms**；渲染层 `bootMs` 296–337ms
-- idle 与 `dance` 均 **60fps**，平滑帧耗 **16.7ms**
-- draw calls **26**，三角形 **71,041**，纹理 **35**
-- Electron 合计约 **1096MB Working Set / 881MB private**，GPU 进程约 **612MB**
-- 结论：帧率达标，内存尚未压缩
+- 渲染层 `bootMs` 约 **459ms**（角色窗启动到渲染层就绪）
+- 稳定运行后 **60fps**，平滑帧耗 **16.7ms**；`maxFrameMs` 283.3ms 为启动期单次峰值
+- draw calls **25**，三角形 **69,130**，纹理 **37**，几何体 **18**
+- 闲置调度实测：约 5 分钟内微表演触发 23–25 次、VRMA 自动播放 7 次且全部正常结束，手写全身骨骼 clip 保持停用（`skeletalActionsEnabled=false`）
+- Electron 各进程合计约 **955MB Working Set**（Browser 148 / GPU 438 / Tab 255 / Utility 51+93）
+- 结论：帧率达标；内存仍偏高（GPU 进程占大头），是后续优化项
+
+完整测试命令与结果见 [测试与性能记录_2026-12-29](docs/测试与性能记录_2026-12-29.md)。历史基线（2026-12-10，Electron 合计约 1096MB）保留在实施记录中作对照。
 
 ## 当前限制
 

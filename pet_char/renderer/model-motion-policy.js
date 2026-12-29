@@ -35,8 +35,6 @@ const PMX_PATTERNS = [
   /ganyu|甘雨/i,
   /youxiang|优香/i,
   /chenqianyu|陈千语/i,
-  /aglaia|阿格莱雅/i,
-  /kanteleila|坎特蕾拉/i,
   /xitela?li|茜特拉莉/i,
   /tingyun|停云/i,
   /yiningjing|意凝晶/i,

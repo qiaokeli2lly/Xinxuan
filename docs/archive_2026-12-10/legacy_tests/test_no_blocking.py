@@ -79,7 +79,7 @@ async def run() -> int:
     failures = []
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
-            transport=transport, base_url="http://test",
+            transport=transport, base_url="http://testserver",
             timeout=30.0) as client:
         first = await client.post("/chat", json={"message": "给我跳个舞"})
         assert first.status_code == 200, first.text

@@ -1,4 +1,11 @@
-from core.motion.emotion_policy import build_policy_payload
+import sys
+from pathlib import Path
+
+CORE_DIR = Path(__file__).resolve().parent
+if str(CORE_DIR) not in sys.path:
+    sys.path.insert(0, str(CORE_DIR))
+
+from motion.emotion_policy import build_policy_payload
 
 def test_deflate():
     pad = {"p": -0.2, "a": 0.9, "d": 0.5}
