@@ -12,9 +12,9 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from .model_inspector import extract_model_parameters
-from .semantic_standards import ACTION_TO_PARAMS
-from .specs import STANDARD_PARAMS
+from motion.model_inspector import extract_model_parameters
+from motion.semantic_standards import ACTION_TO_PARAMS
+from motion.specs import STANDARD_PARAMS
 
 _LOG = logging.getLogger(__name__)
 

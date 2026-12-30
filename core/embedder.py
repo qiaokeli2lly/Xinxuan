@@ -1,10 +1,9 @@
+"""文本向量化：bge-small-zh-v1.5 懒加载（离线可用），供检索与记忆写入使用。"""
+
 import os
 import threading
 
-try:
-    from .config import settings
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    from config import settings
+from config import settings
 
 _MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 

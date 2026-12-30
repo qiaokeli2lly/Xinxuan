@@ -1,133 +1,111 @@
+"""记忆向量检索：向量直接存 SQLite（memories.embedding），检索时精确计算余弦相似度。
+
+为什么不用独立的向量索引（simplevecdb 等）：
+- 单用户本地库只有几千条记忆，numpy 精确点积毫秒级，而且天然「先按会话过滤、再排序」，
+  不会出现“别的会话的记忆挤占候选、本会话反而漏召回”的后过滤问题；
+- 只有一份数据（SQLite），不存在“记忆表与向量索引双写不一致、每次全表扫描补同步”的问题；
+- 记忆作废/删除只改 is_valid，检索 SQL 里 `is_valid = 1` 直接排除，不需要再维护第二套索引。
+
+对外接口保持不变：index_memory / remove_from_index / ensure_synced / search / rebuild。
+embedding 存的是 bge 归一化向量，点积即余弦相似度（越大越像）。
+"""
+
+from __future__ import annotations
+
 import array
-import json
-import os
 import sys
-import types
+import threading
 
-# simplevecdb 2.1.0 的 __init__ 无条件 import langchain/llama_index 集成，
-# Windows + Python 3.14 装不上带完整依赖的新版，这里用桩模块跳过可选集成。
-def _stub_optional_integrations() -> None:
-    stubs = {
-        "simplevecdb.integrations.langchain": "SimpleVecDBVectorStore",
-        "simplevecdb.integrations.llamaindex": "SimpleVecDBLlamaStore",
-    }
-    for name, attr in stubs.items():
-        if name not in sys.modules:
-            mod = types.ModuleType(name)
-            setattr(mod, attr, object)
-            sys.modules[name] = mod
+import numpy as np
+
+import db, embedder, metrics
+
+# 进程内同步状态：
+#   _synced=True 表示已经检查过一遍“有效但缺向量”的记忆；写路径失败时调用 mark_dirty() 让它重查。
+#   写路径（memory_writer / conflict）正常都会顺手写入向量，所以补算通常一次查询（0 行）就结束。
+_synced = False
+_sync_lock = threading.Lock()
 
 
-_stub_optional_integrations()
-from simplevecdb import VectorDB  # noqa: E402
-
-try:
-    from . import db, embedder
-    from .config import settings
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    from config import settings
-    import db
-    import embedder
-
-_INDEX_PATH = os.path.join(settings.pet_data_dir, "vectors.db")
-_COLLECTION = "memories"
-_ITEMS_TABLE = f"items_{_COLLECTION}"
-
-_vdb: VectorDB | None = None
-_col = None
+def mark_dirty() -> None:
+    """标记向量数据可能有缺口（写向量失败时调用），下次检索前会重查一次补算。"""
+    global _synced
+    _synced = False
 
 
-def _collection():
-    global _vdb, _col
-    if _col is None:
-        os.makedirs(settings.pet_data_dir, exist_ok=True)
-        _vdb = VectorDB(_INDEX_PATH)
-        _col = _vdb.collection(_COLLECTION)
-    return _col
+def index_memory(memory_id: str, content: str, session_id: str | None = None) -> None:
+    """计算并写入一条记忆的向量（写进 memories.embedding，检索直接读它）。
 
-
-def _indexed_memory_ids() -> set[str]:
-    """从 simplevecdb 内部 items 表枚举现有 memory_id。"""
-    ids: set[str] = set()
-    for (meta_json,) in _collection().conn.execute(
-        f"SELECT metadata FROM {_ITEMS_TABLE}"
-    ):
-        if not meta_json:
-            continue
-        mid = (json.loads(meta_json) or {}).get("memory_id")
-        if mid:
-            ids.add(mid)
-    return ids
-
-
-def index_memory(memory_id: str, content: str, session_id: str | None) -> None:
-    """幂等：已存在则先删后插；向量同时双写进 SQL memories.embedding 兜底。"""
+    session_id 参数仅为兼容旧调用保留：会话过滤在检索时按行上的 session_id 做。
+    """
     emb = embedder.get_embedder().encode(content)
-    col = _collection()
-    col.remove_texts(filter={"memory_id": memory_id})
-    col.add_texts(
-        texts=[content],
-        embeddings=[emb],
-        metadatas=[{"memory_id": memory_id, "session_id": session_id}],
-    )
     db.set_memory_embedding(memory_id, array.array("f", emb).tobytes())
 
 
 def remove_from_index(memory_id: str) -> None:
-    _collection().remove_texts(filter={"memory_id": memory_id})
+    """兼容旧调用：现在只有一份存储，记忆失效/删除后检索会自动排除，无需额外清理。"""
 
 
 def _sql_fallback(k: int, session_id: str | None) -> list[dict]:
-    if session_id is None:
-        rows = db.list_memories(limit=k)
-    else:
-        rows = db.list_memories(session_id=session_id, limit=k)
-    return [{"memory_id": r["memory_id"], "score": 0.0} for r in rows]
+    """向量检索不可用时的退路：按时间取最近 k 条有效记忆（只查 ID，不读正文与向量）。"""
+    ids = db.list_recent_memory_ids(session_id=session_id, limit=k)
+    return [{"memory_id": mid, "score": 0.0} for mid in ids]
 
 
 def search(query: str, k: int = 5, session_id: str | None = None) -> list[dict]:
-    """向量检索；simplevecdb 返回的是余弦距离，统一转成相似度（越大越像）。"""
+    """精确余弦检索：SQL 先按会话过滤出有效记忆的向量，再在进程内点积排序取前 k。"""
     try:
-        qemb = embedder.get_embedder().encode(query)
-        hits = _collection().similarity_search(qemb, k=max(k * 4, 50))
-        out: list[dict] = []
-        for doc, dist in hits:
-            meta = doc.metadata or {}
-            if session_id is not None and meta.get("session_id") not in (
-                None,
-                session_id,
-            ):
-                continue
-            mid = meta.get("memory_id")
-            if mid:
-                out.append({"memory_id": mid, "score": 1.0 - float(dist)})
-        out.sort(key=lambda h: h["score"], reverse=True)
-        return out[:k]
-    except Exception:
-        print("[vector_store] fallback to SQL", file=sys.stderr)
+        q = np.asarray(embedder.get_embedder().encode(query), dtype=np.float32)
+        rows = db.list_memory_vectors(session_id)
+        expected_bytes = q.nbytes
+        ids: list[str] = []
+        vecs: list[np.ndarray] = []
+        for r in rows:
+            blob = r.get("embedding")
+            if not blob or len(blob) != expected_bytes:
+                continue  # 没有向量，或维度不符（换过模型的历史遗留）直接跳过
+            ids.append(r["memory_id"])
+            vecs.append(np.frombuffer(blob, dtype=np.float32))
+        if not ids:
+            return []
+        scores = np.stack(vecs) @ q
+        top = np.argsort(-scores)[:k]
+        return [{"memory_id": ids[i], "score": float(scores[i])} for i in top]
+    except Exception as e:
+        metrics.inc("vector_fallback_sql")
+        print(f"[vector_store] 向量检索失败，退回按时间取最近记忆: {e}", file=sys.stderr)
         return _sql_fallback(k, session_id)
 
 
 def ensure_synced() -> None:
-    """增量同步 memories 表与向量索引，幂等；失败不抛给上层。"""
+    """补齐“有效但没有向量”的记忆（只在写路径失败后才会有；正常情况下零开销）。
+
+    失败不抛给上层：计数 + 打日志，下次检索再试。
+    """
+    global _synced
+    if _synced:
+        return
+    if not _sync_lock.acquire(blocking=False):
+        return  # 另一个线程正在补算，本次跳过即可
     try:
-        rows = db.list_memories(include_invalid=True, limit=100000)
-        valid = {m["memory_id"]: m for m in rows if m["is_valid"] == 1}
-        indexed = _indexed_memory_ids()
-        for mid, m in valid.items():
-            if mid not in indexed:
-                index_memory(mid, m["content"], m["session_id"])
-        for mid in indexed - set(valid):
-            remove_from_index(mid)
-    except Exception:
-        print("[vector_store] ensure_synced failed, skipped", file=sys.stderr)
+        rows = db.list_memories_missing_embedding()
+        for r in rows:
+            emb = embedder.get_embedder().encode(r["content"])
+            db.set_memory_embedding(r["memory_id"], array.array("f", emb).tobytes())
+        if rows:
+            print(f"[vector_store] 已补算 {len(rows)} 条缺失的记忆向量")
+        _synced = True
+    except Exception as e:
+        metrics.inc("vector_sync_failures")
+        print(f"[vector_store] 补齐记忆向量失败，下次检索再试: {e}", file=sys.stderr)
+    finally:
+        _sync_lock.release()
 
 
 def rebuild() -> None:
-    """清空索引，全量重建（调试用）。"""
-    for mid in list(_indexed_memory_ids()):
-        remove_from_index(mid)
+    """全量重算有效记忆的向量（换 embedding 模型或调试时用）。"""
     rows = db.list_memories(limit=100000)
     for m in rows:
         if m["is_valid"] == 1:
-            index_memory(m["memory_id"], m["content"], m["session_id"])
+            index_memory(m["memory_id"], m["content"], m.get("session_id"))
+    mark_dirty()

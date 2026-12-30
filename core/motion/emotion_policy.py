@@ -1,3 +1,5 @@
+"""情绪策略映射：PAD + OCC 标签 → 响应策略令牌与动作建议。"""
+
 def clamp(val, min_v, max_v):
     return max(min_v, min(max_v, val))
 

@@ -35,16 +35,6 @@ contextBridge.exposeInMainWorld('petAPI', {
     ipcRenderer.on('pet-action', handler);
     return () => ipcRenderer.removeListener('pet-action', handler);
   },
-  onInstallAction: (callback) => {
-    const handler = (_event, recipe) => callback(recipe);
-    ipcRenderer.on('pet-install-action', handler);
-    return () => ipcRenderer.removeListener('pet-install-action', handler);
-  },
-  onRemoveAction: (callback) => {
-    const handler = (_event, actionId) => callback(actionId);
-    ipcRenderer.on('pet-remove-action', handler);
-    return () => ipcRenderer.removeListener('pet-remove-action', handler);
-  },
   onSpeak: (callback) => {
     const handler = (_event, text) => callback(text);
     ipcRenderer.on('pet-speak', handler);

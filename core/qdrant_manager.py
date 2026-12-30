@@ -14,12 +14,8 @@ import uuid
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
 
-try:
-    from . import embedder
-    from .config import settings
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    from config import settings
-    import embedder
+import embedder
+from config import settings
 
 QDRANT_URL = "http://127.0.0.1:6333"
 COLLECTION = "agent_memories"
@@ -128,10 +124,7 @@ def upsert_memory(
     elif "save_id" not in payload:
         # 未显式指定时，自动归属当前激活存档（尽力而为，失败不影响写入）
         try:
-            try:
-                from . import db as _db
-            except ImportError:
-                import db as _db
+            import db as _db
             active = _db.get_active_save()
             if active and active.get("save_id"):
                 payload["save_id"] = active["save_id"]

@@ -1,9 +1,11 @@
+"""动作引擎：按时间采样基元与轨道，输出逐帧参数（包络、优先级、参数规格）。"""
+
 import math
 from typing import Dict, List, Set, Optional
-from .easing import Easing
-from .specs import ParamSpec, STANDARD_PARAMS
-from .tracks import TrackInstance
-from .primitives import Primitive
+from motion.easing import Easing
+from motion.specs import ParamSpec, STANDARD_PARAMS
+from motion.tracks import TrackInstance
+from motion.primitives import Primitive
 
 def compute_envelope(t, start, end, enter, exit_):
     if t < start - 1e-9 or t > end + 1e-9: return 0.0

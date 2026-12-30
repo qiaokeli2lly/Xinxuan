@@ -34,9 +34,6 @@ class ApiClient {
   /// 普通 HTTP 请求总超时（含建立连接 + 读完整 body）。
   static const Duration _timeout = Duration(seconds: 20);
 
-  /// 流式 SSE：首字到达超时。后端 5 秒内没吐出第一帧，
-  /// 前端就主动放弃，交给上层降级非流式。
-  static const Duration _firstByteTimeout = Duration(seconds: 5);
 
   final http.Client _client;
 
@@ -55,120 +52,6 @@ class ApiClient {
     };
     final json = await _post('/chat', body: body);
     return ChatResponse.fromJson(json);
-  }
-
-  /// SSE 流式聊天：带 5 秒首字超时 + 20 秒总超时保护。
-  ///
-  /// - 后端 5 秒内没吐出第一帧 → 直接抛 TimeoutException 风格的异常，
-  ///   上层 sendMessage 捕获后会自动降级非流式
-  /// - 超过 20 秒硬超时同样降级
-  /// - 连接被拒（后端没启动）也抛异常，让上层降级
-  Stream<String> chatStream(String message, {String? sessionId,
-      void Function(ChatResponse)? onMeta}) async* {
-    final uri = Uri.parse('$baseUrl/chat/stream');
-    final body = <String, dynamic>{
-      'message': message,
-      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
-    };
-    final request = http.Request('POST', uri)
-      ..headers['Content-Type'] = 'application/json'
-      ..headers['Accept'] = 'text/event-stream'
-      ..body = jsonEncode(body);
-
-    // send() 只负责拿到头，不读 body；也给它 20s 总超时兜底
-    final streamed = await _client.send(request).timeout(_timeout);
-    if (streamed.statusCode != 200) {
-      final errBody = await streamed.stream.bytesToString()
-          .timeout(const Duration(seconds: 3));
-      throw ApiException(
-        'SSE 流式失败 ${streamed.statusCode}: $errBody',
-        statusCode: streamed.statusCode,
-      );
-    }
-
-    // --- 首字超时：后端 5 秒内没吐出任何数据 → 放弃 ---
-    final firstByte = Completer<void>();
-    late StreamSubscription<List<int>> sub;
-    final timeout = Timer(_firstByteTimeout, () {
-      if (!firstByte.isCompleted) {
-        firstByte.completeError(TimeoutException(
-          'SSE 首字超时: $_firstByteTimeout 内没收到任何数据',
-        ));
-      }
-    });
-
-    final streamController = StreamController<List<int>>();
-    try {
-      sub = streamed.stream.listen((chunk) {
-        if (!firstByte.isCompleted) firstByte.complete();
-        streamController.add(chunk);
-      }, onError: (err) {
-        if (!firstByte.isCompleted) firstByte.completeError(err);
-        streamController.addError(err);
-      }, onDone: () {
-        if (!firstByte.isCompleted) {
-          // 流被提前关掉（比如后端异常）但没吐出任何数据 → 也放弃
-          firstByte.completeError(TimeoutException('SSE 流提前关闭'));
-        }
-        streamController.close();
-      });
-
-      await firstByte.future; // 首字保护点：超了就直接抛，下面的 await for 不跑
-
-      // --- 正常读流：有心跳保护，后端偶尔发呆 20s 还没 chunk → 放弃 ---
-      String buffer = '';
-      ChatResponse? finalMeta;
-      String doneMarker = '[DONE]';
-      await for (final rawBytes in streamController.stream
-          .timeout(_timeout, onTimeout: (sink) {
-        sink.addError(TimeoutException('SSE 总超时 $_timeout'));
-        sink.close();
-      })) {
-        buffer += utf8.decode(rawBytes, allowMalformed: true);
-        int idx;
-        while ((idx = buffer.indexOf('\n\n')) >= 0) {
-          final eventText = buffer.substring(0, idx);
-          buffer = buffer.substring(idx + 2);
-          final lines = eventText.split('\n');
-          for (final line in lines) {
-            final trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) continue;
-            final payload = trimmed.substring(5).trim();
-            if (payload == doneMarker) {
-              if (onMeta != null && finalMeta != null) onMeta(finalMeta);
-              return;
-            }
-            try {
-              final obj = jsonDecode(payload);
-              if (obj is Map<String, dynamic>) {
-                if (obj.containsKey('text')) {
-                  final chunk = obj['text'] as String? ?? '';
-                  if (chunk.isNotEmpty) yield chunk;
-                } else if (obj.containsKey('meta')) {
-                  final meta = obj['meta'] as Map<String, dynamic>?;
-                  if (meta != null) {
-                    finalMeta = ChatResponse(
-                      reply: '',
-                      sessionId: meta['session_id'] as String? ?? '',
-                      emotion: meta['emotion'] as String? ?? '',
-                      padP: (meta['pad_p'] as num?)?.toDouble() ?? 0.0,
-                      padA: (meta['pad_a'] as num?)?.toDouble() ?? 0.0,
-                    );
-                  }
-                }
-              }
-            } on FormatException {
-              // 单帧解析失败跳过
-            }
-          }
-        }
-      }
-      if (onMeta != null && finalMeta != null) onMeta(finalMeta);
-    } finally {
-      timeout.cancel();
-      try { await sub.cancel(); } catch (_) {}
-      try { await streamController.close(); } catch (_) {}
-    }
   }
 
   /// 轮询主动消息：后端判断是否需要主动说一句话。
@@ -228,20 +111,6 @@ class ApiClient {
       'confirm': true,
       'reason': reason,
     }));
-  }
-
-  /// 保存一条大模型现场生成（自学习）的动作图纸。
-  Future<Map<String, dynamic>> saveCustomMotion({
-    required String name,
-    required Map<String, dynamic> config,
-    String? motionId,
-  }) async {
-    final body = <String, dynamic>{
-      'name': name,
-      'config': config,
-      if (motionId != null && motionId.isNotEmpty) 'motion_id': motionId,
-    };
-    return _asMap(await _post('/action/save_custom', body: body));
   }
 
   /// 获取角色面板数据（OCEAN / PAD / affinity / 用户画像 tags）。
@@ -318,6 +187,11 @@ class ApiClient {
 
   Future<Map<String, dynamic>> listSaves() async {
     return _asMap(await _get('/save/list'));
+  }
+
+  /// 新建存档，返回 {status, save}。
+  Future<Map<String, dynamic>> createSave({required String saveName}) async {
+    return _asMap(await _post('/save/create', body: {'save_name': saveName}));
   }
 
   /// 一键退出整个桌宠。后端会延迟结束 8010/8011 与桌宠进程，

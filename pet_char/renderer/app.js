@@ -335,7 +335,9 @@ window.addEventListener('pointermove', (event) => {
 
   const nx = (event.clientX / window.innerWidth) * 2 - 1;
   const ny = -((event.clientY / window.innerHeight) * 2 - 1);
-  adapter.lookAt(nx, ny);
+  // 指针活跃只由主进程 30ms 轮询（带不透明判定）上报，这里只更新视线，
+  // 避免每次 pointermove 都做一次 readPixels。
+  adapter.lookAt(nx, ny, { overCharacter: false });
 
   if (pointer.down && !pointer.dragStarted) {
     const dx = event.clientX - pointer.down.x;
@@ -445,7 +447,8 @@ api?.onCursor?.((pos) => {
   if (pointer.orbitActive) return;
   const nx = (pos.x / window.innerWidth) * 2 - 1;
   const ny = -((pos.y / window.innerHeight) * 2 - 1);
-  adapter.lookAt(nx, ny);
+  // 只有光标在角色不透明像素上移动才算「在关注它」；在透明区或窗口外移动不算互动。
+  adapter.lookAt(nx, ny, { overCharacter: opaque });
 });
 
 window.addEventListener('contextmenu', (event) => {
@@ -501,18 +504,6 @@ api?.onAction?.((actionId) => {
   if (!actionId) return;
   const result = adapter.playAction(actionId);
   if (!result?.ok) console.warn(`[VRM] action rejected: ${actionId} (${result?.reason || 'unknown'})`);
-});
-
-api?.onInstallAction?.((recipe) => {
-  const result = adapter.installRecipe(recipe);
-  if (!result?.ok) {
-    console.warn(`[VRM] action install rejected: ${recipe?.motion_id || '?'} (${result?.reason || 'unknown'})`);
-  }
-});
-
-api?.onRemoveAction?.((actionId) => {
-  const result = adapter.removeRecipe(actionId);
-  if (!result?.ok) console.warn(`[VRM] action remove rejected: ${actionId}`);
 });
 
 api?.onSpeak?.((text) => {
@@ -682,8 +673,6 @@ window.pet = {
     applyViewRig();
     saveViewAngles();
   },
-  installAction: (recipe) => adapter.installRecipe(recipe),
-  removeAction: (id) => adapter.removeRecipe(id),
   speak: (text) => adapter.speak(text),
   setEmotion: (emotion, p, a) => adapter.setEmotion(emotion, p, a),
   diagnose: (x, y) => ({

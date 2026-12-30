@@ -30,7 +30,7 @@
 - **语音韵律与音色**：TTS 前自动分句、清理舞台提示、整理句末语气和长句停顿；支持 edge-tts 与火山引擎豆包语音，音色/语速/音调可在 ☰ →「音色工坊」调整，逐句播放队列支持打断
 - **桌面情境感知**：可选采样前台进程/窗口标题（敏感程序脱敏）与空闲状态，作为主动消息与聊天上下文，纯本机内存
 - **数据安全**：启动每日自动备份，也可运行 `backup_data.bat` 或 `POST /system/backup`，快照在 `data/backups/`
-- **后端**：FastAPI + SQLite/WAL + 记忆检索 + OCC/PAD 情绪 + 动作时间轴；支持流式对话
+- **后端**：FastAPI + SQLite/WAL + 记忆检索 + OCC/PAD 情绪 + 动作时间轴；对话走单轮 `POST /chat`（SSE 流式链路已删除）
 - **性能观测**：`/debug` 看 FPS、帧耗、脚部误差和 `autonomousIdle` 调度状态；`/perf` 看 Electron 进程 CPU/内存
 
 ## 快速启动
@@ -48,7 +48,7 @@
 
 启动日志写在 `tmp/start_pet.log`，如果没看到角色窗，先看这个文件。
 
-需要环境变量 `DEEPSEEK_API_KEY`；也可复制 `core/.env.example` 为 `core/.env.local` 填真实值（不要提交 `.env.local`）。豆包语音 / DashScope 识图密钥可选，详见 `RUN.md`。
+需要环境变量 `DEEPSEEK_API_KEY`；也可复制 `core/.env.example` 为 `core/.env.local` 填真实值（不要提交 `.env.local`）。豆包语音 / DashScope 识图密钥可选，详见 `RUN.md`。模型默认 `deepseek-flash`，可用 `DEEPSEEK_MODEL` / `DEEPSEEK_BASE_URL` 覆盖，不用改代码。
 
 角色层只有 3D 一条链路，没有 2D 回滚开关。
 
@@ -127,19 +127,120 @@ VRMA 素材、用户模型和音乐均位于本机用户目录或外部素材目
 | POST | `/chat` | 单轮对话（可带 `image_base64` 识图） |
 | GET | `/chat/proactive` | 主动消息判定；会说话时返回 `reply / emotion / action` |
 | POST | `/vision/describe` | 图片理解（qwen3-vl-plus，失败回退本机 gemma3） |
-| POST | `/chat/stream` | SSE 流式对话 |
-| GET | `/state` | 情绪、好感度、策略 |
+| GET | `/state` | 情绪、好感度、策略、动作能力、`metrics` 计数器 |
 | GET/POST | `/memory/*` | 记忆检索与写入 |
-| GET/POST | `/action/*` | 动作查询与保存 |
-| GET | `/action/vrm_custom_list` | 已保存的 3D 文字动作（角色窗启动时拉取） |
-| DELETE | `/action/vrm/{motion_id}` | 删除一条 3D 文字动作 |
 | GET/POST | `/save/*` | 多存档 |
 | GET | `/media/library` | 表情包/图片素材库（内置 + 用户保存） |
 | POST | `/media/upload` | 保存表情包或图片到本地素材库 |
 | DELETE | `/media/{kind}/{filename}` | 删除用户上传的素材 |
 | GET | `/static/media/*` | 用户素材静态访问 |
 | POST | `/tts/synthesize` | 文本转语音（合成前做韵律整理） |
-| POST | `/system/backup` | 立即备份数据库与向量库（仅本机） |
+| POST | `/system/backup` | 立即备份数据库（含记忆向量；仅本机） |
+
+## 代码结构
+
+后端 `core/` 按「入口与基础设施 / 业务 / 集成 / 接口 / 动作 / 自测」分层，导入统一为绝对导入（`core` 在 `sys.path` 上）。
+
+<!-- STRUCTURE:BEGIN -->
+
+### 顶层：入口与基础设施
+
+| 模块 | 职责（取自模块 docstring 首行） |
+|---|---|
+| `backup_data.py` | 备份 CLI 入口：把 core 目录加入 sys.path 后调用 services.backup_service。 |
+| `config.py` | 配置中心：把环境变量收敛成 settings（数据目录、端口、模型与功能开关）。 |
+| `db.py` | SQLite 数据层：建表与迁移、连接与事务、消息/记忆/画像/存档/状态的读写。 |
+| `embedder.py` | 文本向量化：bge-small-zh-v1.5 懒加载（离线可用），供检索与记忆写入使用。 |
+| `llm_provider.py` | 统一大模型调用层。 |
+| `main.py` | FastAPI 应用入口：lifespan 初始化、路由注册、中间件与异常处理。 |
+| `metrics.py` | 运行时可观测计数器（进程内、零依赖、线程安全）。 |
+| `qdrant_manager.py` | Qdrant 向量库管理：小说记忆的语义 + 情绪（PAD）双向量检索。 |
+| `vector_store.py` | 记忆向量检索：向量直接存 SQLite（memories.embedding），检索时精确计算余弦相似度。 |
+
+### `services/`：业务编排
+
+| 模块 | 职责（取自模块 docstring 首行） |
+|---|---|
+| `services/action_service.py` | 动作意图路由与确定性动作管线。 |
+| `services/chat_service.py` | 聊天业务逻辑：System Prompt 拼接、指令识别、状态管理。 |
+| `services/conflict.py` | 记忆冲突处理：新事实与旧记忆冲突时判定类型，并让单值槽位失效。 |
+| `services/context.py` | 检索层：身份准则、用户画像、近期消息与记忆召回（SQLite / Qdrant 双路径）。 |
+| `services/context_guard.py` | 上下文守卫（Context Guard）：按 Token 预算裁剪对话历史。 |
+| `services/import_rules.py` | 数据源处理规则矩阵（Rule Matrix）。 |
+| `services/last_summary.py` | 每日摘要游标：记录上次摘要日期，避免同一天重复生成。 |
+| `services/memory_hit.py` | 记忆检索的统一返回契约（MemoryHit）。 |
+| `services/memory_service.py` | 记忆注入业务逻辑：LangGraph 管线调度、上传/解析/摘要、状态标记。 |
+| `services/memory_writer.py` | 每轮对话后的记忆抽取与写入（记忆写入闭环 P0-1）。 |
+| `services/novel_injector.py` | 小说记忆注入管线：用 LangGraph 编排「切片 → 结构化提取 → 向量化入库 → 画像生成」。 |
+| `services/persona_manager.py` | 人格管理器：预设人设切换 + 剧本解析（纯 Python，无第三方插件）。 |
+| `services/prompt_builder.py` | system prompt 组装：在既有提示末尾追加诚实度与回复格式要求。 |
+| `services/psyche_engine.py` | OCC 认知评价 + ALMA 情绪动力学引擎（纯标准库 + SQLite）。 |
+| `services/reply_copy.py` | 面向用户的固定台词与版式集中处。 |
+| `services/safety.py` | 安全层：硬规则拦截，优先于大模型执行。纯规则，不调 LLM，不写数据库。 |
+| `services/scheduler.py` | 后台调度：上下文归档（超阈值压缩旧消息）与每日摘要定时任务。 |
+| `services/summarizer.py` | 每日摘要：把某一天的对话压缩成必须带来源编号的长期摘要。 |
+| `services/tools.py` | 供大模型 Function Calling 调用的工具函数。 |
+| `services/universal_parser.py` | 通用 AI 聊天记录解析器（纯标准库，全程本地执行）。 |
+
+### `integrations/`：外部系统集成
+
+| 模块 | 职责（取自模块 docstring 首行） |
+|---|---|
+| `integrations/backup_service.py` | 本地数据备份服务。 |
+| `integrations/context_awareness.py` | 桌面情境感知：当前前台进程、窗口标题、系统空闲时间。 |
+| `integrations/local_llm.py` | 后台 LLM 调用：本地 Ollama 优先，连不上自动降级云端 DeepSeek。 |
+| `integrations/speech_text.py` | 朗读文本的韵律整理（只做确定性改写，不改变实词含义）。 |
+| `integrations/system_control.py` | 桌宠进程控制：一键关闭整个桌宠（后端 / 3D 角色窗 / 聊天壳）。 |
+| `integrations/tts_doubao.py` | 火山引擎豆包语音合成 2.0 客户端（新版控制台 API Key 单头鉴权）。 |
+| `integrations/tts_service.py` | TTS 语音合成服务。 |
+| `integrations/vision_service.py` | 图片理解服务。 |
+
+### `routers/`：HTTP 接口
+
+| 模块 | 职责（取自模块 docstring 首行） |
+|---|---|
+| `routers/chat_router.py` | 聊天相关路由：/chat（JSON）、/chat/proactive（主动）。 |
+| `routers/media_router.py` | 表情包 / 图片素材库：本地保存、列表、静态访问。 |
+| `routers/memory_router.py` | 记忆相关路由：导入 / 状态 / 台账 / 写入 / 删除。 |
+| `routers/misc_router.py` | 杂项路由：状态 / 摘要 / 档案 / 小说注入。 |
+| `routers/save_router.py` | 存档相关路由：列表 / 创建 / 切换 / 改人格 / 改名 / 删除。 |
+| `routers/system_router.py` | 本机系统级操作路由：一键退出、手动备份。 |
+| `routers/tts_router.py` | TTS 路由：聊天主流程走后台任务，这里负责音色工坊的试听/配置。 |
+| `routers/vision_router.py` | 图片理解路由：/vision/describe（base64）与 /vision/describe_upload（文件）。 |
+
+### `motion/`：动作库与引擎
+
+| 模块 | 职责（取自模块 docstring 首行） |
+|---|---|
+| `motion/easing.py` | 缓动函数集合（线性、二次、三次、平滑阶跃等）。 |
+| `motion/emotion_policy.py` | 情绪策略映射：PAD + OCC 标签 → 响应策略令牌与动作建议。 |
+| `motion/engine.py` | 动作引擎：按时间采样基元与轨道，输出逐帧参数（包络、优先级、参数规格）。 |
+| `motion/fallback_rules.py` | 动作参数缺失时的本地静默代偿规则。 |
+| `motion/library.py` | 动作库：注册标准动作基元（参数/复合/程序化）并提供查询。 |
+| `motion/model_inspector.py` | 模型“户口本”探测器：读取画师模型真实支持的参数清单。 |
+| `motion/primitives.py` | 动作基元抽象：参数基元、复合基元、程序化基元与子链接。 |
+| `motion/semantic_standards.py` | 动作语义的权威标准（封闭集合）。 |
+| `motion/specs.py` | 动作参数规格：每个参数名允许的取值范围与默认值（STANDARD_PARAMS）。 |
+| `motion/tracks.py` | 关键帧与参数轨道：Keyframe / ParamTrack / TrackInstance。 |
+
+### `tests/`：自测脚本
+
+| 模块 | 职责（取自模块 docstring 首行） |
+|---|---|
+| `tests/conftest.py` | pytest 入口：把 core 目录加入 sys.path，让 tests/ 下的自测能 import 到业务模块。 |
+| `tests/test_action_consistency.py` | 动作一致性契约测试：VALID_ACTIONS / ACTION_KEYWORDS / library 三处必须同源。 |
+| `tests/test_db_concurrency.py` | P0-7 SQLite 并发写事务回归测试（4 线程 × 200 次读改写）。 |
+| `tests/test_emotion_contract.py` | 情绪契约测试：纯本地离线，不打真实大模型、不写真实数据库。 |
+| `tests/test_emotion_policy.py` | 情绪策略映射自测：验证 PAD/OCC → 策略令牌与载荷。 |
+| `tests/test_identity_source.py` | 身份来源回归测试：自称只取存档名，模型资源名不得进入提示词。 |
+| `tests/test_memory_hit_contract.py` | 记忆检索契约测试：两条检索路径返回的字段必须完全一致。 |
+| `tests/test_memory_writer.py` | 记忆写入闭环回归测试（不依赖真实大模型）。 |
+| `tests/test_psyche.py` | 心理引擎自测脚本：直接读写数据库，不经过 HTTP API。 |
+| `tests/test_summary_archive.py` | 摘要归档回归测试：按“未归档条数”触发，且每条摘要必须能指回原文。 |
+
+> 本节由 `scripts/gen_structure.py` 生成，请勿手改；新增/搬动模块后重新运行即可。
+
+<!-- STRUCTURE:END -->
 
 ## 性能基线（2026-12-29）
 

@@ -57,7 +57,7 @@ py -m venv .venv
 ```
 
 - 接口文档：<http://127.0.0.1:8010/docs>
-- 数据都在根目录 `data/`：`pet.db`、`vectors.db`、素材、TTS 缓存等。
+- 数据都在根目录 `data/`：`pet.db`（业务数据与记忆向量）、素材、TTS 缓存等（`vectors.db` 为旧版遗留文件，新版程序不再读写）。
 
 ### 3.2 3D 角色窗（8011）
 
@@ -93,7 +93,7 @@ flutter build windows --debug
 双击 **`backup_data.bat`**，或：
 
 ```powershell
-# 仅数据库 + 向量索引（约几 MB）
+# 仅数据库（业务数据与记忆向量，约几 MB）
 core\.venv\Scripts\python.exe core\backup_data.py
 # 连同表情/图片素材一起备份
 core\.venv\Scripts\python.exe core\backup_data.py --media
@@ -182,15 +182,15 @@ powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 
 | 文件 | 内容 | 不恢复的后果 |
 |---|---|---|
-| `pet_db.sql` | 对话、记忆、情绪、设置等全部业务数据 | 首次启动自动建空库，功能正常但无历史数据 |
-| `vectors_db.sql` | 记忆向量索引 | 自动重建，首次启动会对记忆重新嵌入 |
+| `pet_db.sql` | 对话、记忆（含记忆向量）、情绪、设置等全部业务数据 | 首次启动自动建空库，功能正常但无历史数据 |
+
+> 记忆向量已保存在 `pet.db` 的 `memories.embedding` 列里，恢复 `pet_db.sql` 即一并恢复；旧版遗留的 `vectors.db` 不再需要。
 
 恢复方法（在项目根目录，先建 `data/` 目录，且后端未运行）：
 
 ```powershell
 New-Item -ItemType Directory -Force -Path data | Out-Null
 core\.venv\Scripts\python.exe -c "import sqlite3; con=sqlite3.connect('data/pet.db'); con.executescript(open(r'数据库备份\pet_db.sql',encoding='utf-8').read()); con.commit(); con.close()"
-core\.venv\Scripts\python.exe -c "import sqlite3; con=sqlite3.connect('data/vectors.db'); con.executescript(open(r'数据库备份\vectors_db.sql',encoding='utf-8').read()); con.commit(); con.close()"
 ```
 
 > 路径按 SQL 文件实际位置调整；恢复后再启动后端。

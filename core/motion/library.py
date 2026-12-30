@@ -1,123 +1,9 @@
+"""动作库：注册标准动作基元（参数/复合/程序化）并提供查询。"""
+
 import math
-import re
-from .easing import Easing
-from .tracks import Keyframe, ParamTrack
-from .primitives import ParamPrimitive, CompositePrimitive, ProceduralPrimitive, ChildLink
-from .specs import STANDARD_PARAMS
-
-# 常见中文动作名 → 库内英文 ID，方便"挥手"直接落成 wave 这种可复用动作
-_NAME_TO_ID = {
-    "挥手": "wave",
-    "招手": "wave",
-    "点头": "nod",
-    "害羞": "shy",
-    "打招呼": "greet",
-    "问好": "greet",
-    "下蹲": "squat",
-    "蹲下": "squat",
-    "弯腰": "bow",
-    "鞠躬": "bow",
-    "转身": "spin",
-    "转个身": "spin",
-}
-
-
-def custom_motion_id(name: str) -> str:
-    """把动作名转成稳定的库 ID（英文名直接用，中文查表/加 custom_ 前缀）。"""
-    raw = (name or "").strip()
-    if not raw:
-        return "custom_action"
-    if raw in _NAME_TO_ID:
-        return _NAME_TO_ID[raw]
-    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", raw):
-        return raw.lower()
-    safe = re.sub(r"[^0-9A-Za-z_\u4e00-\u9fff]", "", raw)
-    return f"custom_{safe or 'action'}"
-
-
-def primitive_from_config(motion_id: str, config: dict):
-    """把 LLM 画的动作图纸反序列化为 ParamPrimitive。
-
-    config 兼容两种格式（向后兼容旧图纸）：
-
-    旧格式（values 直接是数组，默认 override）：
-        {"name": "挥手", "duration": 1.5,
-         "curves": {"ParamAngleZ": [0, 15, -15, 0]}}
-
-    新格式（每个轨道可指定 blend 混合模式）：
-        {"name": "挥手", "duration": 1.5,
-         "curves": {"ParamAngleZ": {"values": [0,15,-15,0], "blend": "add"},
-                    "ParamCheek": {"values": [0,1,0], "blend": "override"}}}
-
-    缓动由这里默认套 ease_in_out_cubic，大模型不需要懂数学。
-    非法/空数据返回 None，绝不抛异常。
-    """
-    if not isinstance(config, dict):
-        return None
-    curves = config.get("curves")
-    if not isinstance(curves, dict) or not curves:
-        return None
-    try:
-        duration = float(config.get("duration", 1.5))
-    except (TypeError, ValueError):
-        duration = 1.5
-    duration = max(0.3, min(5.0, duration))
-
-    tracks = []
-    for param, raw in curves.items():
-        spec = STANDARD_PARAMS.get(param)
-        if spec is None:
-            continue  # 只接受标准参数，避免写出模型不认识的通道
-        # 兼容旧格式（list）与新格式（dict 带 values + blend）
-        if isinstance(raw, dict):
-            values = raw.get("values")
-            blend = raw.get("blend", "override")
-        elif isinstance(raw, list):
-            values = raw
-            blend = "override"
-        else:
-            continue
-        if not isinstance(values, list) or len(values) < 2:
-            continue
-        if blend not in ("override", "add", "multiply"):
-            blend = "override"
-        nums = []
-        for v in values:
-            try:
-                nums.append(float(v))
-            except (TypeError, ValueError):
-                nums = []
-                break
-        if len(nums) < 2:
-            continue
-        nums = [max(spec.min, min(spec.max, v)) for v in nums]
-        # 均分时间：首帧 0.0，末帧 duration；缓动内置 ease_in_out_cubic
-        last = len(nums) - 1
-        keys = [Keyframe(round(i / last * duration, 4), nums[i],
-                         Easing.ease_in_out_cubic)
-                for i in range(len(nums))]
-        tracks.append(ParamTrack(param, keys, blend))
-
-    if not tracks:
-        return None
-    # priority 略高于基础基元，保证现场动作盖得住 idle 微动
-    return ParamPrimitive(motion_id, duration, priority=30, tracks=tracks)
-
-
-def _load_custom_motions(lib: dict) -> None:
-    """从数据库加载已保存的自定义动作，注册进库。失败静默。"""
-    try:
-        try:
-            from .. import db as _db
-        except ImportError:
-            import db as _db
-        rows = _db.list_custom_motions()
-    except Exception:
-        return
-    for row in rows:
-        prim = primitive_from_config(row["motion_id"], row["config"])
-        if prim is not None:
-            lib[row["motion_id"]] = prim
+from motion.easing import Easing
+from motion.tracks import Keyframe, ParamTrack
+from motion.primitives import ParamPrimitive, CompositePrimitive, ProceduralPrimitive, ChildLink
 
 
 def build_library():
@@ -263,6 +149,4 @@ def build_library():
         ParamTrack("ParamAngleY", [Keyframe(0.0, 0.0), Keyframe(0.3, -8.0), Keyframe(0.6, 8.0), Keyframe(0.9, -8.0), Keyframe(1.2, 8.0), Keyframe(1.5, -8.0), Keyframe(1.8, 6.0), Keyframe(2.2, 0.0)], "add"),
         ParamTrack("ParamBodyAngleZ", [Keyframe(0.0, 0.0), Keyframe(0.4, 8.0), Keyframe(1.6, -8.0), Keyframe(2.2, 0.0)], "add"),
     ])
-    # 自学习动作：把数据库里保存过的图纸一并注册进库
-    _load_custom_motions(lib)
     return lib

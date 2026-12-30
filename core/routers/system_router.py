@@ -6,12 +6,8 @@ import asyncio
 
 from fastapi import APIRouter, HTTPException, Request
 
-try:
-    from ..services import system_control
-    from ..services.backup_service import create_backup
-except ImportError:
-    from services import system_control
-    from services.backup_service import create_backup
+from integrations import system_control
+from integrations.backup_service import create_backup
 
 router = APIRouter(prefix="/system", tags=["system"])
 

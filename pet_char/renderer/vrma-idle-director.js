@@ -1,14 +1,18 @@
 // 闲置 VRMA 长动作调度器。
 //
 // 与 IdleMicroDirector 分开：微表演是几秒内的视线/表情，VRMA 是 7–12 秒的
-// 全身片段。这里只负责“什么时候允许选一个片段”和片段冷却，不直接操作骨骼。
+// 全身片段。这里只负责“什么时候播下一个”和“播哪个”，不直接操作骨骼。
 // 播放、打断和回 idle 由 VRMAdapter / VrmaMotionLibrary 完成。
+//
+// 调度模型是播放列表：所有允许待机的片段地位平等，按洗牌顺序一轮一轮播，
+// 演完隔一小段间隔就接下一个。不使用“每片段冷却”——冷却会把池子排空，
+// 造成几分钟没有任何动作的空窗。
 
 const DEFAULTS = {
   firstMin: 6,
   firstMax: 10,
-  min: 12,
-  max: 24,
+  min: 3,
+  max: 6,
   interactionMin: 5,
   interactionMax: 10,
   interruptMin: 4,
@@ -36,6 +40,7 @@ export class VrmaIdleDirector {
     this.interruptedCount = 0;
     this.lastReason = null;
     this._lastPlayedAt = new Map();
+    this._queue = [];
   }
 
   configure(options = {}) {
@@ -64,6 +69,7 @@ export class VrmaIdleDirector {
     this.time = time;
     this.nextStartAt = time + this._range(this._options.firstMin, this._options.firstMax);
     this.lastReason = 'reset';
+    this._queue = [];
   }
 
   noteInteraction(time = this.time) {
@@ -137,18 +143,24 @@ export class VrmaIdleDirector {
 
     if (time < this.nextStartAt) return null;
 
-    const candidates = this._pickCandidates(time, context.clips || [], context.canPlay);
-    if (!candidates.length) {
-      // 所有片段都在冷却时，隔一段时间再检查，而不是每帧扫描随机池。
+    const playable = this._playableIds(context.clips || [], context.canPlay);
+    if (!playable.length) {
+      // 一个可播的都没有（例如清单为空或全部被模型闸门拦下），隔一会儿再看。
       this.nextStartAt = time + 5;
-      this.lastReason = 'all_cooldown';
+      this.lastReason = 'no_candidate';
       return null;
     }
 
-    const chosen = this._weightedPick(candidates);
-    this.markStarted(time, chosen.id);
-    this.lastReason = `started:${chosen.id}`;
-    return chosen.id;
+    const chosen = this._nextFromQueue(playable);
+    if (!chosen) {
+      this.nextStartAt = time + 5;
+      this.lastReason = 'no_candidate';
+      return null;
+    }
+
+    this.markStarted(time, chosen);
+    this.lastReason = `started:${chosen}`;
+    return chosen;
   }
 
   debug() {
@@ -164,44 +176,58 @@ export class VrmaIdleDirector {
       lastReason: this.lastReason,
       options: { ...this._options },
       cooldowns: Object.fromEntries(this._lastPlayedAt),
+      queue: [...this._queue],
     };
   }
 
-  _pickCandidates(time, clips, canPlay) {
-    const result = [];
+  /** 当前允许待机且播放资格通过的片段 id 列表（顺序不保证）。 */
+  _playableIds(clips, canPlay) {
+    const ids = [];
     for (const clip of clips) {
       if (!clip?.id || clip.idleEligible !== true) continue;
-      const cooldown = Number(clip.idleCooldownSeconds ?? clip.cooldownSeconds ?? 0);
-      const lastAt = this._lastPlayedAt.get(clip.id);
-      if (Number.isFinite(cooldown) && lastAt !== undefined && time - lastAt < cooldown) {
-        continue;
-      }
       if (typeof canPlay === 'function') {
         const check = canPlay(clip.id);
         if (!check?.ok) continue;
       }
-      result.push({
-        id: clip.id,
-        weight: Math.max(0.1, Number(clip.idleWeight ?? clip.weight ?? 1)),
-      });
+      ids.push(clip.id);
     }
-
-    // 避免连续随机到同一个长动作。
-    if (result.length > 1 && this.lastId) {
-      const filtered = result.filter((clip) => clip.id !== this.lastId);
-      if (filtered.length) return filtered;
-    }
-    return result;
+    return ids;
   }
 
-  _weightedPick(candidates) {
-    const total = candidates.reduce((sum, clip) => sum + clip.weight, 0);
-    let roll = this._random() * total;
-    for (const clip of candidates) {
-      roll -= clip.weight;
-      if (roll <= 0) return clip;
+  /**
+   * 洗牌轮播：一轮内每个片段恰好出现一次；新一轮第一个不与上一轮最后一个相同。
+   * 队列里当前不可播的片段直接丢弃（下一轮重新洗牌时会补回来）。
+   */
+  _nextFromQueue(playable) {
+    const playableSet = new Set(playable);
+    const maxTries = playable.length + 2;
+    for (let i = 0; i < maxTries; i += 1) {
+      if (!this._queue.length) this._refill(playable);
+      const id = this._queue.shift();
+      if (!id) return null;
+      if (!playableSet.has(id)) continue;
+      // 不连续播同一个：放回队尾；只有它一个可播时只能照播。
+      if (id === this.lastId && playableSet.size > 1) {
+        this._queue.push(id);
+        continue;
+      }
+      return id;
     }
-    return candidates[candidates.length - 1];
+    return null;
+  }
+
+  /** Fisher–Yates 洗牌；首个与上一轮最后一个相同时与随机位置交换。 */
+  _refill(playable) {
+    const shuffled = [...playable];
+    for (let k = shuffled.length - 1; k > 0; k -= 1) {
+      const c = Math.floor(this._random() * (k + 1));
+      [shuffled[k], shuffled[c]] = [shuffled[c], shuffled[k]];
+    }
+    if (shuffled.length > 1 && this.lastId && shuffled[0] === this.lastId) {
+      const swapAt = 1 + Math.floor(this._random() * (shuffled.length - 1));
+      [shuffled[0], shuffled[swapAt]] = [shuffled[swapAt], shuffled[0]];
+    }
+    this._queue = shuffled;
   }
 
   _range(min, max) {

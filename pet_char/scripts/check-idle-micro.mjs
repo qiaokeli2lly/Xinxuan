@@ -30,6 +30,7 @@ for (let t = 10; t < 16; t += 0.1) {
   assert.ok(state.weight >= 0 && state.weight <= 0.95, 'weight 应在安全范围内');
   assert.ok(Math.abs(state.gaze.x) <= 0.5, 'gaze.x 不能超过小角度范围');
   assert.ok(Math.abs(state.gaze.y) <= 0.5, 'gaze.y 不能超过小角度范围');
+  // 头部只允许小角度（<6°）：放大后出现「头单独拧」的恐怖片观感，已回滚。
   assert.ok(Math.abs(state.head.x) <= 0.1, 'head.x 必须是很小的弧度');
   assert.ok(Math.abs(state.head.y) <= 0.1, 'head.y 必须是很小的弧度');
   assert.ok(Math.abs(state.head.z) <= 0.1, 'head.z 必须是很小的弧度');

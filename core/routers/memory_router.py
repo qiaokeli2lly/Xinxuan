@@ -7,17 +7,10 @@ import json
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 
-try:
-    from .. import db, conflict, vector_store, universal_parser
-    from ..services import memory_service
-    from ..services.chat_service import BRAIN_IDLE
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    import db
-    import conflict
-    import vector_store
-    import universal_parser
-    from services import memory_service
-    from services.chat_service import BRAIN_IDLE
+import db, vector_store
+from services import conflict, universal_parser
+from services import memory_service
+from services.chat_service import BRAIN_IDLE
 
 router = APIRouter()
 
@@ -194,7 +187,6 @@ async def memory_import(req: memory_service.MemoryImportRequest,
     print(f"  type        = {req.type!r}")
     print(f"  import_type = {req.import_type!r}")
     print(f"  mode        = {req.mode!r}")
-    print(f"  content 原始值 = {req.content!r}")
     print(f"  content 长度   = {len(req.content)}")
 
     if req.type not in ("file", "clipboard", "folder"):
@@ -202,9 +194,9 @@ async def memory_import(req: memory_service.MemoryImportRequest,
                             f"收到: {req.type!r}")
     if req.mode not in ("full", "summary"):
         raise HTTPException(400, f"mode 仅支持 full / summary，收到: {req.mode!r}")
-    if req.import_type not in memory_service._VALID_IMPORT_TYPES:
+    if req.import_type not in memory_service.VALID_IMPORT_TYPES:
         raise HTTPException(400, f"import_type 仅支持 "
-                            f"{sorted(memory_service._VALID_IMPORT_TYPES)}，收到: {req.import_type!r}")
+                            f"{sorted(memory_service.VALID_IMPORT_TYPES)}，收到: {req.import_type!r}")
     if not req.content.strip():
         raise HTTPException(400, "content 不能为空字符串")
 
@@ -227,7 +219,7 @@ async def memory_import(req: memory_service.MemoryImportRequest,
                      f"请确认路径正确（注意：这是在后端运行环境的文件系统，"
                      f"如果前后端不在同一台机器，需要用绝对路径）")
         try:
-            text = memory_service._clean_history_text(content)
+            text = memory_service.clean_history_text(content)
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -258,8 +250,8 @@ async def memory_import(req: memory_service.MemoryImportRequest,
     # 原始文件名写入 memory_ledger，档案馆里展示用户熟悉的文件名
     source_name = (os.path.basename(content)
                    if req.type in ("file", "folder") else "剪贴板导入")
-    sid = memory_service._current_session_id()
-    memory_service._mark_brain_ingesting()
+    sid = memory_service.current_session_id()
+    memory_service.mark_brain_ingesting()
     background_tasks.add_task(memory_service.run_memory_import, text, req.mode, sid,
                               req.import_type, source_name)
     origin_label = {"user_history": "用户画像", "agent_lore": "角色人设",

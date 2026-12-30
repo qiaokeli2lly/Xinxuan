@@ -18,12 +18,11 @@ const http = require('http');
 const BUILTIN_RECIPES = require('./renderer/actions.json');
 const { createMusicLibrary } = require('./music-library');
 const ACTION_RECIPES = { ...BUILTIN_RECIPES };
-const BUILTIN_ACTION_IDS = new Set(Object.keys(BUILTIN_RECIPES));
 const ACTION_IDS = new Set(Object.keys(ACTION_RECIPES));
-const customActionIds = new Set();
+// 聊天专属 VRMA 动作：本地没有配方，渲染层 USER_ACTION_VRMA 映射到官方已验收片段。
+// 这里只放开 /action 白名单；能否播放仍由渲染层按模型批次验收决定。
+['showcase', 'peace', 'shoot', 'pose', 'dance'].forEach((id) => ACTION_IDS.add(id));
 const BACKEND_BASE = (process.env.PET_BACKEND_URL || 'http://127.0.0.1:8010').replace(/\/$/, '');
-let customActionsLoaded = false;
-let customLoadTimer = null;
 
 const SMOKE = process.argv.includes('--smoke');
 const SMOKE_ACTION = (process.argv.find((a) => a.startsWith('--smoke-action=')) || '').split('=')[1] || '';
@@ -176,104 +175,8 @@ function scheduleCharacterReload(delayMs = 450) {
   }, delayMs);
 }
 
-function validateRecipe(recipe) {
-  if (!recipe || typeof recipe !== 'object') return 'recipe 不是对象';
-  const id = String(recipe.motion_id || '');
-  if (!/^custom_vrm_[a-z0-9_]+$/.test(id)) return 'motion_id 不合法';
-  const duration = Number(recipe.duration);
-  if (!Number.isFinite(duration) || duration < 0.3 || duration > 8) {
-    return 'duration 不合法';
-  }
-  if (!Array.isArray(recipe.tracks) || recipe.tracks.length < 1 || recipe.tracks.length > 48) {
-    return 'tracks 数量不合法';
-  }
-  let totalKeys = 0;
-  for (const track of recipe.tracks) {
-    if (!track || typeof track !== 'object') return 'track 不是对象';
-    if (!/^[A-Za-z][A-Za-z0-9]+$/.test(String(track.bone || ''))) return 'bone 不合法';
-    if (!['x', 'y', 'z'].includes(track.axis)) return 'axis 不合法';
-    if (track.type && !['rotation', 'position'].includes(track.type)) return 'track type 不合法';
-    if (!Array.isArray(track.times) || !Array.isArray(track.values)) return 'track 数组缺失';
-    if (track.times.length < 2 || track.times.length > 32) return 'times 数量不合法';
-    if (track.times.length !== track.values.length) return 'times/values 长度不一致';
-    totalKeys += track.times.length;
-    let previous = -1;
-    for (const time of track.times) {
-      if (!Number.isFinite(Number(time)) || Number(time) < 0) return 'time 不合法';
-      if (Number(time) <= previous) return 'times 必须递增';
-      previous = Number(time);
-    }
-    for (const value of track.values) {
-      if (!Number.isFinite(Number(value))) return 'value 不合法';
-    }
-  }
-  if (totalKeys > 512) return '关键帧总数过多';
-  return null;
-}
-
-function installRecipe(recipe, { notify = true } = {}) {
-  const error = validateRecipe(recipe);
-  if (error) return { ok: false, error };
-  const id = String(recipe.motion_id);
-  if (BUILTIN_ACTION_IDS.has(id)) {
-    return { ok: false, error: '不能覆盖内置动作' };
-  }
-  ACTION_RECIPES[id] = recipe;
-  ACTION_IDS.add(id);
-  customActionIds.add(id);
-  if (notify && modelReady && win && !win.isDestroyed()) {
-    win.webContents.send('pet-install-action', recipe);
-  }
-  return { ok: true, action_id: id };
-}
-
-function removeRecipe(actionId) {
-  const id = String(actionId || '');
-  if (!customActionIds.has(id)) {
-    return { ok: false, error: '不是自定义动作' };
-  }
-  customActionIds.delete(id);
-  ACTION_IDS.delete(id);
-  delete ACTION_RECIPES[id];
-  if (modelReady && win && !win.isDestroyed()) {
-    win.webContents.send('pet-remove-action', id);
-  }
-  return { ok: true, action_id: id };
-}
-
-function sendAllCustomRecipes() {
-  if (!win || win.isDestroyed()) return;
-  for (const id of customActionIds) {
-    win.webContents.send('pet-install-action', ACTION_RECIPES[id]);
-  }
-}
-
-async function loadCustomActionsFromBackend() {
-  try {
-    const res = await fetch(`${BACKEND_BASE}/action/vrm_custom_list`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    let added = 0;
-    for (const item of data.items || []) {
-      if (installRecipe(item.recipe, { notify: true }).ok) added += 1;
-    }
-    customActionsLoaded = true;
-    if (customLoadTimer) {
-      clearInterval(customLoadTimer);
-      customLoadTimer = null;
-    }
-    console.log(`[custom-actions] loaded=${added} total=${customActionIds.size}`);
-  } catch (err) {
-    console.warn('[custom-actions] backend not ready:', err.message || err);
-    if (!customLoadTimer) {
-      customLoadTimer = setInterval(loadCustomActionsFromBackend, 10000);
-    }
-  }
-}
-
 ipcMain.on('model-ready', () => {
   modelReady = true;
-  sendAllCustomRecipes();
   flushPendingActions();
 });
 
@@ -791,7 +694,8 @@ function startControlServer() {
   };
   const isAllowedOrigin = (origin) => {
     if (!origin) return true; // Flutter / 后端转发 / 本机脚本无 Origin
-    if (origin === 'null') return true; // Electron 自定义协议可能被序列化为 null
+    // 注意：不放行 "null"。渲染进程用的是已注册为 standard 的 pet:// 协议，Origin 是 pet://app；
+    // "null" 只可能来自沙箱 iframe / data: / file: 页面，不能当成本机可信来源。
     try {
       const u = new URL(origin);
       if (u.protocol === 'pet:') return true;
@@ -812,12 +716,21 @@ function startControlServer() {
 
     const origin = String(req.headers.origin || '');
     const originOk = isAllowedOrigin(origin);
+    const fetchSite = String(req.headers['sec-fetch-site'] || '');
 
     // 状态变更请求必须来自本机/Electron；无 Origin 的非浏览器客户端放行。
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS'
         && origin && !originOk) {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'forbidden_origin' }));
+      return;
+    }
+
+    // 无 Origin（或 Origin: null）但被浏览器标成跨站的请求（如 <img> 直连、沙箱 iframe）也拒绝：
+    // Sec-Fetch-Site 由浏览器强制附带，页面脚本改不了；Electron 渲染进程带 Origin: pet://app，不受影响。
+    if ((!origin || origin === 'null') && fetchSite === 'cross-site') {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'forbidden_cross_site' }));
       return;
     }
 
@@ -854,7 +767,6 @@ function startControlServer() {
         passthrough: mousePassthrough,
         model_ready: modelReady,
         visible: Boolean(win && !win.isDestroyed() && win.isVisible()),
-        custom_actions: customActionIds.size,
       });
       return;
     }
@@ -1199,32 +1111,8 @@ function startControlServer() {
         action_id: id,
         name: ACTION_RECIPES[id]?.name || id,
         duration: ACTION_RECIPES[id]?.duration ?? null,
-        custom: customActionIds.has(id),
       }));
       send(200, { ok: true, items });
-      return;
-    }
-
-    if (req.method === 'POST' && (url.pathname === '/action/install'
-      || url.pathname === '/action/preview')) {
-      const body = await readBody(req);
-      const recipe = body.recipe;
-      const result = installRecipe(recipe, { notify: true });
-      if (!result.ok) {
-        send(400, result);
-        return;
-      }
-      if (url.pathname === '/action/preview') {
-        dispatchAction(result.action_id);
-      }
-      send(200, { ...result, custom_actions: customActionIds.size });
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/action/remove') {
-      const body = await readBody(req);
-      const result = removeRecipe(body.action_id || body.action || '');
-      send(result.ok ? 200 : 400, result);
       return;
     }
 
@@ -1456,7 +1344,6 @@ app.whenReady().then(() => {
   startStatePolling();
   startControlServer();
   startCursorTracking();
-  loadCustomActionsFromBackend();
   if (DESKTOP_CAPTURE) setTimeout(captureDesktop, 6000);
 });
 

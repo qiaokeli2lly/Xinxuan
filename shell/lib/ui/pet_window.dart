@@ -111,29 +111,6 @@ class _PetWindowState extends State<PetWindow>
     state.addListener(_onStateChanged);
   }
 
-  /// 自定义动作确认框是否正在显示（防止重复弹）。
-  bool _customDialogShowing = false;
-
-  /// 询问是否把现场生成的动作存进记忆。
-  Future<void> _showCustomMotionDialog(Map<String, dynamic> pending) async {
-    _customDialogShowing = true;
-    final name = (pending['name'] as String?) ?? '这个动作';
-    final remember = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      barrierColor: Colors.black26,
-      builder: (_) => CustomMotionDialog(name: name),
-    );
-    _customDialogShowing = false;
-    final state = _appState;
-    if (state == null || !mounted) return;
-    if (remember == true) {
-      await state.savePendingCustomMotion();
-    } else {
-      state.dismissPendingCustomAction();
-    }
-  }
-
   /// 监听 AppState：主动消息弹气泡，情绪变化切换表情提示。
   void _onStateChanged() {
     final state = _appState;
@@ -142,11 +119,6 @@ class _PetWindowState extends State<PetWindow>
       _lastReadCount = state.messages.length;
     }
     final bool showBubbleOverlay = _chatMode == ChatWindowMode.panel;
-    // 自定义动作播完后，询问是否存进记忆
-    final pending = state.pendingCustomAction;
-    if (pending != null && !_customDialogShowing) {
-      _showCustomMotionDialog(pending);
-    }
     if (state.proactiveTick != _lastProactiveTick) {
       _lastProactiveTick = state.proactiveTick;
       if (showBubbleOverlay) _showBubble(state.lastProactiveText ?? '');

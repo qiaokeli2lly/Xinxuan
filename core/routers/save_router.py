@@ -9,11 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-try:
-    from .. import db, qdrant_manager
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    import db
-    import qdrant_manager
+import db, qdrant_manager
 
 router = APIRouter()
 

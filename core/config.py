@@ -1,3 +1,5 @@
+"""配置中心：把环境变量收敛成 settings（数据目录、端口、模型与功能开关）。"""
+
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +18,14 @@ class Settings(BaseSettings):
     )
 
     deepseek_api_key: str = Field(..., description="DeepSeek 密钥")
+    # 模型与地址收进配置：换模型只改环境变量 / .env.local，不用动代码。
+    # 2026-07-24 起 deepseek-chat 已停用，现役模型见官方定价页（deepseek-flash / deepseek-v4-pro）。
+    deepseek_base_url: str = Field(
+        default="https://api.deepseek.com",
+        description="DeepSeek API 根地址（代码里拼接 /chat/completions）")
+    deepseek_model: str = Field(
+        default="deepseek-flash",
+        description="聊天模型 ID（默认 deepseek-flash；也可配成 deepseek-v4-pro 等现役模型）")
     aliyun_api_key: str | None = None
     pet_core_port: int = 8010
     pet_data_dir: str = str(DEFAULT_DATA_DIR)

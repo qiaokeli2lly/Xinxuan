@@ -21,10 +21,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-try:
-    from ..config import settings
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    from config import settings
+from config import settings
 
 router = APIRouter(prefix="/media", tags=["media"])
 

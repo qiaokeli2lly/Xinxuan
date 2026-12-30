@@ -277,8 +277,8 @@ export function buildIdleClip({
   const effectiveScale = amplitudeScale * motionScale;
   const motion = {
     spine: [{ axis: 'z', cycles: 1, amplitude: 0.016 }],
-    chest: [{ axis: 'x', cycles: 2, amplitude: 0.032 }],
-    upperChest: [{ axis: 'x', cycles: 2, amplitude: 0.018 }],
+    chest: [{ axis: 'x', cycles: 2, amplitude: 0.065 }],
+    upperChest: [{ axis: 'x', cycles: 2, amplitude: 0.04 }],
     hips: [
       { axis: 'y', cycles: 2, amplitude: 0.052 },
       { axis: 'z', cycles: 1, amplitude: 0.012 },

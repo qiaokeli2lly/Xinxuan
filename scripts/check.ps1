@@ -1,8 +1,10 @@
-﻿# 心玄提交前自检：Python 编译 + Electron 主进程语法 + Flutter 静态分析。
+﻿# 心玄提交前自检：Python 编译 + 自测脚本 + Electron 主进程语法 + Flutter 静态分析。
 # 用法：在项目根目录执行  powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 #       加 -SkipFlutter 可跳过较慢的 flutter analyze。
+#       加 -SkipTests   可跳过 core\tests 下的自测脚本。
 param(
-  [switch]$SkipFlutter
+  [switch]$SkipFlutter,
+  [switch]$SkipTests
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,7 +24,44 @@ Write-Step 'Python compileall'
 if ($LASTEXITCODE -ne 0) { Write-Host 'Python 编译失败' -ForegroundColor Red; $failed = 1 }
 else { Write-Host 'Python OK' -ForegroundColor Green }
 
-# 2) Electron 主进程 CommonJS 语法（renderer 由 esbuild 打包，不做 node --check）
+# 2) 静态导入守卫：悬空导入 / 相对导入 / 分层越界（秒级，能抓到懒加载里的坏导入）
+Write-Step 'Python 导入守卫'
+& $py (Join-Path $root 'scripts\check_imports.py')
+if ($LASTEXITCODE -ne 0) { Write-Host '导入检查未通过' -ForegroundColor Red; $failed = 1 }
+else { Write-Host '导入 OK' -ForegroundColor Green }
+
+# 3) 自测脚本：core\tests\test_*.py 逐个直接运行（它们是脚本，不是 pytest 函数）
+if (-not $SkipTests) {
+  Write-Step 'Python 自测脚本'
+  $env:PYTHONIOENCODING = 'utf-8'
+  # 自测会把诊断 JSON 打到 stderr，那是正常输出；这里不能让 stderr 触发 Stop。
+  $prevEAP = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $testDir = Join-Path $root 'core\tests'
+  $tests = @()
+  if (Test-Path $testDir) {
+    $tests = Get-ChildItem -LiteralPath $testDir -Filter 'test_*.py' | Sort-Object Name
+  }
+  if ($tests.Count -eq 0) {
+    Write-Host '没有找到自测脚本' -ForegroundColor Yellow
+  }
+  foreach ($t in $tests) {
+    $out = & $py $t.FullName 2>&1
+    $code = $LASTEXITCODE
+    $tail = ($out | Select-Object -Last 1)
+    if ($code -eq 0) {
+      Write-Host ("PASS  {0,-32} {1}" -f $t.Name, $tail) -ForegroundColor Green
+    }
+    else {
+      Write-Host ("FAIL  {0,-32} exit={1}" -f $t.Name, $code) -ForegroundColor Red
+      $out | Select-Object -Last 15 | ForEach-Object { Write-Host "      $_" }
+      $failed = 1
+    }
+  }
+  $ErrorActionPreference = $prevEAP
+}
+
+# 3) Electron 主进程 CommonJS 语法（renderer 由 esbuild 打包，不做 node --check）
 Write-Step 'Node syntax check'
 $nodeFiles = @(
   'pet_char\main.js',
@@ -39,7 +78,7 @@ foreach ($rel in $nodeFiles) {
 }
 if ($failed -eq 0) { Write-Host 'Node OK' -ForegroundColor Green }
 
-# 3) Flutter analyze
+# 4) Flutter analyze
 if (-not $SkipFlutter) {
   Write-Step 'Flutter analyze'
   $flutter = $env:FLUTTER_BIN

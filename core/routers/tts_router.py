@@ -5,10 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-try:
-    from ..services import tts_service
-except ImportError:
-    from services import tts_service
+from integrations import tts_service
 
 router = APIRouter(prefix="/tts", tags=["tts"])
 

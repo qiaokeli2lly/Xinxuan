@@ -121,8 +121,8 @@ export function resolveMotionPolicy(input = {}) {
     idleVrmaInterval: {
       firstMin: Number(profileMotion.idleVrmaFirstMin) || 6,
       firstMax: Number(profileMotion.idleVrmaFirstMax) || 10,
-      min: Number(profileMotion.idleVrmaMinInterval) || 12,
-      max: Number(profileMotion.idleVrmaMaxInterval) || 24,
+      min: Number(profileMotion.idleVrmaMinInterval) || 3,
+      max: Number(profileMotion.idleVrmaMaxInterval) || 6,
       minIdleSeconds: Number(profileMotion.idleVrmaMinIdleSeconds) || 6,
       minPointerIdleSeconds: Number(profileMotion.idleVrmaMinPointerIdleSeconds) || 4,
     },

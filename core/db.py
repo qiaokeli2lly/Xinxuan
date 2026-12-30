@@ -1,3 +1,5 @@
+"""SQLite 数据层：建表与迁移、连接与事务、消息/记忆/画像/存档/状态的读写。"""
+
 import asyncio
 import contextlib
 import json
@@ -5,15 +7,16 @@ import os
 import sqlite3
 import uuid
 
-try:
-    from .config import settings
-except ImportError:
-    from config import settings
+from config import settings
 
 DB_PATH = os.path.join(settings.pet_data_dir, "pet.db")
 
 # 写锁等待上限（毫秒）：WAL 下多写者串行化时避免立刻抛 SQLITE_BUSY
 BUSY_TIMEOUT_MS = 5000
+
+# 数据库结构版本（写进 SQLite 文件头 PRAGMA user_version）：每次加列/改表时 +1，
+# 启动时把库里的版本和它比对，一眼看出打开的是老库还是新库，避免“静默迁移”。
+SCHEMA_VERSION = 1
 
 
 def get_conn() -> sqlite3.Connection:
@@ -274,22 +277,6 @@ def init_db() -> None:
                 last_update         TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS custom_motions (
-                motion_id    TEXT PRIMARY KEY,
-                name         TEXT NOT NULL,
-                config_json  TEXT NOT NULL,
-                create_time  TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS vrm_custom_motions (
-                motion_id    TEXT PRIMARY KEY,
-                name         TEXT NOT NULL,
-                recipe_json  TEXT NOT NULL,
-                source       TEXT NOT NULL DEFAULT 'text',
-                description  TEXT NOT NULL DEFAULT '',
-                create_time  TEXT NOT NULL,
-                update_time  TEXT NOT NULL
-            );
             """
         )
         # 旧库补列：新建库已在上面的 CREATE TABLE 里带 model_name
@@ -305,6 +292,14 @@ def init_db() -> None:
         conn.execute("INSERT OR IGNORE INTO app_state (key, value) VALUES ('agent_brain_state', 'idle')")
         conn.execute("INSERT OR IGNORE INTO app_state (key, value) VALUES ('agent_brain_hint', '')")
         conn.execute("INSERT OR IGNORE INTO app_state (key, value) VALUES ('is_importing', 'false')")
+        # schema 版本戳：老库第一次跑到这里会从 0 升到 SCHEMA_VERSION；
+        # 如果库版本比程序还新（降级运行），只告警不动数据。
+        current_version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+        if current_version > SCHEMA_VERSION:
+            print(f"[db] 警告：数据库版本 {current_version} 高于程序支持的 {SCHEMA_VERSION}，建议更新程序")
+        elif current_version < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            print(f"[db] schema 版本 {current_version} -> {SCHEMA_VERSION}")
         conn.commit()
     finally:
         conn.close()
@@ -632,6 +627,60 @@ def set_memory_embedding(memory_id: str, embedding_bytes: bytes) -> None:
         conn.close()
 
 
+def list_memory_vectors(session_id: str | None = None) -> list[dict]:
+    """有效记忆的 (memory_id, embedding)：向量检索专用，SQL 层先按会话过滤。
+
+    session_id 给定时包含该会话 + 全局（session_id IS NULL）的记忆，与旧检索语义一致。
+    """
+    where = ["is_valid = 1", "embedding IS NOT NULL"]
+    params: list = []
+    if session_id is not None:
+        where.append("(session_id = ? OR session_id IS NULL)")
+        params.append(session_id)
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT memory_id, embedding FROM memories WHERE {' AND '.join(where)}",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def list_memories_missing_embedding(limit: int = 500) -> list[dict]:
+    """有效但还没有向量的记忆（写路径算向量失败时留下的），供检索前补算。"""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT memory_id, content, session_id FROM memories"
+            " WHERE is_valid = 1 AND embedding IS NULL LIMIT ?",
+            (limit,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+def list_recent_memory_ids(session_id: str | None = None, limit: int = 5) -> list[str]:
+    """按时间倒序取最近的有效记忆 ID（向量检索失败时的降级路径，不读正文/向量）。"""
+    where = ["is_valid = 1"]
+    params: list = []
+    if session_id is not None:
+        where.append("session_id = ?")
+        params.append(session_id)
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT memory_id FROM memories WHERE {' AND '.join(where)}"
+            " ORDER BY create_time DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [r["memory_id"] for r in rows]
+
+
 # ----- 消息 -----
 
 _MESSAGE_ROLES = {"user", "assistant", "system_summary"}
@@ -868,10 +917,7 @@ def delete_memory(memory_id: str, confirm: bool = False, reason: str = "") -> di
         audit_id = log_audit("delete_memory", "memory", memory_id, reason,
                              before_snapshot=dict(row), conn=conn)
         conn.execute("DELETE FROM memories WHERE memory_id = ?", (memory_id,))
-    try:
-        from .vector_store import remove_from_index
-    except ImportError:
-        from vector_store import remove_from_index
+    from vector_store import remove_from_index
     remove_from_index(memory_id)
     return {"deleted": True, "audit_id": audit_id}
 
@@ -981,7 +1027,7 @@ def get_relationship() -> dict:
 
 def search_user_memories(limit: int = 5) -> list[dict]:
     try:
-        from . import qdrant_manager
+        import qdrant_manager
         qdrant_manager.ensure_collection()
         rows = qdrant_manager.search_memory(query_text="user history anchor preferences", current_pad=(0.0, 0.0, 0.0), k=limit, memory_origin="user")
         if rows:
@@ -1120,135 +1166,6 @@ def personality_is_blank() -> bool:
     return True
 
 
-# ---------- 自学习动作 ----------
-
-def save_custom_motion(motion_id: str, name: str, config: dict) -> bool:
-    if not motion_id or not isinstance(config, dict): return False
-    conn = get_conn()
-    try:
-        conn.execute(
-            "INSERT INTO custom_motions (motion_id, name, config_json, create_time) VALUES (?, ?, ?, ?) ON CONFLICT(motion_id) DO UPDATE SET name = excluded.name, config_json = excluded.config_json",
-            (motion_id, name or motion_id, json.dumps(config, ensure_ascii=False), _now()),
-        )
-        conn.commit()
-        return True
-    except sqlite3.Error as e:
-        print(f"[db] 保存自定义动作失败: {e}")
-        return False
-    finally:
-        conn.close()
-
-
-def list_custom_motions() -> list[dict]:
-    conn = get_conn()
-    try:
-        rows = conn.execute("SELECT motion_id, name, config_json FROM custom_motions ORDER BY create_time ASC").fetchall()
-    except sqlite3.Error: return []
-    finally: conn.close()
-    result = []
-    for row in rows:
-        try: cfg = json.loads(row["config_json"])
-        except (TypeError, json.JSONDecodeError): continue
-        if isinstance(cfg, dict):
-            result.append({"motion_id": row["motion_id"], "name": row["name"], "config": cfg})
-    return result
-
-
-def delete_custom_motion(motion_id: str) -> bool:
-    conn = get_conn()
-    try:
-        cur = conn.execute("DELETE FROM custom_motions WHERE motion_id = ?", (motion_id,))
-        conn.commit()
-        return cur.rowcount > 0
-    finally:
-        conn.close()
-
-
-# ---------- 3D VRM 文字动作库 ----------
-
-def save_vrm_motion(motion_id: str, name: str, recipe: dict,
-                    source: str = "text", description: str = "") -> bool:
-    """保存一条 3D VRM 动作 recipe。
-
-    与 Live2D 的 custom_motions 分表，避免两种完全不同的图纸结构互相污染。
-    """
-    if not motion_id or not isinstance(recipe, dict) or not recipe.get("tracks"):
-        return False
-    conn = get_conn()
-    try:
-        now = _now()
-        conn.execute(
-            "INSERT INTO vrm_custom_motions "
-            "(motion_id, name, recipe_json, source, description, create_time, update_time) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(motion_id) DO UPDATE SET "
-            "name = excluded.name, recipe_json = excluded.recipe_json, "
-            "source = excluded.source, description = excluded.description, "
-            "update_time = excluded.update_time",
-            (motion_id, name or motion_id,
-             json.dumps(recipe, ensure_ascii=False),
-             source or "text", description or "", now, now),
-        )
-        conn.commit()
-        return True
-    except sqlite3.Error as e:
-        print(f"[db] 保存 3D 动作失败: {e}")
-        return False
-    finally:
-        conn.close()
-
-
-def list_vrm_motions() -> list[dict]:
-    """列出所有已保存的 3D 动作。"""
-    conn = get_conn()
-    try:
-        rows = conn.execute(
-            "SELECT motion_id, name, recipe_json, source, description, "
-            "create_time, update_time FROM vrm_custom_motions "
-            "ORDER BY create_time ASC"
-        ).fetchall()
-    except sqlite3.Error:
-        return []
-    finally:
-        conn.close()
-    result = []
-    for row in rows:
-        try:
-            recipe = json.loads(row["recipe_json"])
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if isinstance(recipe, dict):
-            result.append({
-                "motion_id": row["motion_id"],
-                "name": row["name"],
-                "recipe": recipe,
-                "source": row["source"],
-                "description": row["description"],
-                "create_time": row["create_time"],
-                "update_time": row["update_time"],
-            })
-    return result
-
-
-def get_vrm_motion(motion_id: str) -> dict | None:
-    for item in list_vrm_motions():
-        if item["motion_id"] == motion_id:
-            return item
-    return None
-
-
-def delete_vrm_motion(motion_id: str) -> bool:
-    conn = get_conn()
-    try:
-        cur = conn.execute(
-            "DELETE FROM vrm_custom_motions WHERE motion_id = ?", (motion_id,))
-        conn.commit()
-        return cur.rowcount > 0
-    finally:
-        conn.close()
-
-
-
 # ---------- 异步封装 ----------
 
 async def acreate_session(title: str = "") -> str:
@@ -1265,3 +1182,14 @@ async def aadd_message(session_id: str, role: str, content: str, refs: list | No
 
 async def aget_agent_state() -> dict:
     return await asyncio.to_thread(get_agent_state)
+
+async def aupdate_agent_state(**values) -> dict:
+    return await asyncio.to_thread(lambda: update_agent_state(**values))
+
+async def aupdate_save_name(save_id: str, save_name: str) -> bool:
+    return await asyncio.to_thread(update_save_name, save_id, save_name)
+
+async def aadd_identity_node(category: str, content: str, priority: int = 5,
+                             node_id: str | None = None) -> str:
+    return await asyncio.to_thread(add_identity_node, category, content,
+                                   priority, node_id)

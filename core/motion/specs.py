@@ -1,3 +1,5 @@
+"""动作参数规格：每个参数名允许的取值范围与默认值（STANDARD_PARAMS）。"""
+
 from dataclasses import dataclass
 from typing import Dict
 

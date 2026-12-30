@@ -1,6 +1,8 @@
+"""关键帧与参数轨道：Keyframe / ParamTrack / TrackInstance。"""
+
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
-from .easing import Easing
+from motion.easing import Easing
 
 @dataclass
 class Keyframe:

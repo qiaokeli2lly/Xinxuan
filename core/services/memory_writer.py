@@ -14,14 +14,8 @@ import json
 import os
 import re
 
-try:
-    from .. import db, embedder, llm_provider, vector_store, conflict
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    import db
-    import embedder
-    import llm_provider
-    import vector_store
-    import conflict
+import db, embedder, llm_provider, vector_store, metrics
+from services import conflict
 
 
 # ---------- 开关与限制 ----------
@@ -341,7 +335,8 @@ def _write_memory(content: str, session_id: str, ftype: str,
     try:
         vector_store.index_memory(mid, content, session_id)
     except Exception as e:
-        # 向量索引失败不丢事实：ensure_synced 下次会补索引
+        # 向量索引失败不丢事实：标记待补，下次检索前 ensure_synced 会补算
+        vector_store.mark_dirty()
         print(f"[memory-writer] 向量索引失败，待补同步: {e}")
     return mid
 
@@ -377,6 +372,7 @@ async def write_turn(session_id: str, user_text: str,
     try:
         facts = await _extract_facts(user_text, assistant_text)
     except Exception as e:
+        metrics.inc("memory_extract_failures")
         print(f"[memory-writer] 抽取失败，跳过本轮: {e}")
         return {"ok": False, "error": str(e)}
 
@@ -448,6 +444,7 @@ async def write_turn(session_id: str, user_text: str,
                                 "quote": fact["quote"],
                                 "memory_id": mid})
         except Exception as e:
+            metrics.inc("memory_write_failures")
             print(f"[memory-writer] 写入失败，保留抽取结果待查: {e}")
             skipped.append({"content": content, "reason": f"write_error:{e}",
                             "quote": fact["quote"]})
@@ -469,6 +466,7 @@ async def write_turn(session_id: str, user_text: str,
             save_id=save_id,
         )
     except Exception as e:
+        metrics.inc("memory_ledger_failures")
         print(f"[memory-writer] 台账写入失败（不影响记忆本身）: {e}")
 
     return {"ok": True, "facts_seen": len(facts),

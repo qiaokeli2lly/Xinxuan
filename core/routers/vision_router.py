@@ -7,10 +7,7 @@ import base64
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-try:
-    from .. import vision_service
-except ImportError:
-    import vision_service
+from integrations import vision_service
 
 router = APIRouter(tags=["vision"])
 

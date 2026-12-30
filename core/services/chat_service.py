@@ -4,23 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re as _re
 from datetime import datetime
 from pathlib import Path
 
-try:
-    from .. import db, context, context_guard, prompt_builder, psyche_engine, \
-        safety, tools as agent_tools
-    from ..config import settings
-except ImportError:
-    import db
-    import context
-    import context_guard
-    import prompt_builder
-    import psyche_engine
-    import safety
-    import tools as agent_tools
-    from config import settings
+import db
+from services import context, context_guard, prompt_builder, psyche_engine, safety, tools as agent_tools
+from config import settings
 
 
 SAFETY_REPLIES = {
@@ -40,10 +31,15 @@ SAFETY_REPLIES = {
 
 
 AGENT_RULES = (
-    "【你的能力】你拥有查天气(get_weather)和记待办(add_todo)的工具，请按需调用。\n"
+    "【你的能力】你拥有记待办(add_todo)的工具，请按需调用。\n"
     "【表情包规则】你可以使用表情包。可用表情有：[大眼睛看着, 偷偷看着你, 微笑, "
     "无奈的笑, 着急的跺脚, 不是故意的]。如需使用，请在回复最末尾加上 "
-    "[sticker:表情名]（例如 [sticker:偷偷看着你]），不要频繁使用。"
+    "[sticker:表情名]（例如 [sticker:偷偷看着你]），不要频繁使用。\n"
+    "【身体动作规则】你身体真正能做的动作只有：挥手/打招呼、鞠躬、转身/转圈、"
+    "跳舞（转圈展示）、下蹲/屈伸、展示全身、V字手势、射击手势、模特姿势，"
+    "以及微笑、眨眼、害羞、难过等脸部表情。用户让你做动作时自然答应即可；"
+    "不要承诺清单以外的身体动作（比如坐下、伸懒腰、摸头、后空翻），"
+    "被问到就诚实说还没学会。表情包名字不是身体动作，不要混为一谈。"
 )
 
 REPLY_FORMAT_RULES = (
@@ -121,10 +117,7 @@ def _build_system_prompt_static() -> str:
 def _context_prompt() -> str:
     """桌面情境（前台窗口/空闲）；关闭或采样失败时返回空串。"""
     try:
-        try:
-            from ..context_awareness import monitor
-        except ImportError:
-            from context_awareness import monitor
+        from integrations.context_awareness import monitor
         text = monitor.summary()
         if not text:
             return ""
@@ -145,6 +138,24 @@ def _build_system_prompt_dynamic(brain_prompt: str) -> str:
     if context_text: parts.append(context_text)
     if state_summary: parts.append(state_summary)
     return "\n".join(parts)
+
+
+# 记忆注入时是否附带"用户原话引句"（默认关闭）。
+# 依据：抽取时保留原文、生成时把原始对话一起喂回去，比只给改写后的结论更不容易跑偏；
+# 代价：提示词变长、会削弱前缀缓存命中，需要回归集验证后再考虑默认开启。
+_INJECT_QUOTE = os.getenv("MEMORY_INJECT_QUOTE", "0").lower() in (
+    "1", "true", "on", "yes")
+_QUOTE_MAX_CHARS = int(os.getenv("MEMORY_INJECT_QUOTE_MAX_CHARS", "40"))
+
+
+def _quote_suffix(row: dict) -> str:
+    """按开关给注入行追加"（原话:…）"；没有引句或开关关闭时返回空串。"""
+    if not _INJECT_QUOTE:
+        return ""
+    quote = (row.get("source_quote") or "").strip()
+    if not quote:
+        return ""
+    return f"（原话:{quote[:_QUOTE_MAX_CHARS]}）"
 
 
 def _build_system_prompt_rag(session_id: str | None, ctx: dict | None = None) -> str:
@@ -174,11 +185,13 @@ def _build_system_prompt_rag(session_id: str | None, ctx: dict | None = None) ->
         if ctx.get("profile_facts"):
             rag_parts.append("【你对用户的了解】")
             for fact in ctx["profile_facts"]:
-                rag_parts.append(" - " + fact["content"] + f"（来源:{fact['source']}）")
+                rag_parts.append(" - " + fact["content"]
+                                 + f"（来源:{fact['source']}）"
+                                 + _quote_suffix(fact))
         if ctx.get("memories"):
             rag_parts.append("【相关记忆】")
             for m in ctx["memories"]:
-                rag_parts.append(" - " + m["content"])
+                rag_parts.append(" - " + m["content"] + _quote_suffix(m))
     return "\n".join(rag_parts)
 
 
@@ -330,16 +343,21 @@ def save_memory_profile(work: str, character: str) -> dict:
     return data
 
 
-def _mark_brain_ingesting() -> None:
+def mark_brain_ingesting() -> None:
     db.set_app_state("agent_brain_state", BRAIN_INGESTING)
     db.set_app_state("agent_brain_hint", BRAIN_INGEST_HINT)
     db.set_app_state("is_importing", "true")
 
 
-def _reset_brain_state() -> None:
+def reset_brain_state() -> None:
     db.set_app_state("agent_brain_state", BRAIN_IDLE)
     db.set_app_state("agent_brain_hint", "")
     db.set_app_state("is_importing", "false")
+
+
+# 兼容旧调用名；跨模块统一用上面的公开名（不带下划线）。
+_mark_brain_ingesting = mark_brain_ingesting
+_reset_brain_state = reset_brain_state
 
 
 def _ensure_default_save() -> None:
@@ -375,12 +393,10 @@ def _ensure_default_save() -> None:
 # ---------------- OpenAI 兼容 tools 定义（DeepSeek 支持） ----------------
 
 TOOLS = [
-    {"type": "function", "function": {"name": "get_weather", "description": "查询指定城市的天气。", "parameters": {"type": "object", "properties": {"location": {"type": "string", "description": "城市名称，例如：北京"}}, "required": ["location"]}}},
     {"type": "function", "function": {"name": "add_todo", "description": "帮用户记录一条待办事项。", "parameters": {"type": "object", "properties": {"content": {"type": "string", "description": "待办事项的具体内容"}}, "required": ["content"]}}},
 ]
 
 TOOL_FUNCS = {
-    "get_weather": agent_tools.get_weather,
     "add_todo": agent_tools.add_todo,
 }
 

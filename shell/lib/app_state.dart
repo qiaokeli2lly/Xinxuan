@@ -94,41 +94,6 @@ class AppState extends ChangeNotifier {
   /// 每追加一句回复时触发的回调（由 UI 注入）。
   void Function()? onReplyChunk;
 
-  /// 待确认保存的自定义动作（动作播完后弹出确认框）。
-  Map<String, dynamic>? _pendingCustomAction;
-
-  Map<String, dynamic>? get pendingCustomAction => _pendingCustomAction;
-
-  /// 关掉"要不要记住这个动作"的确认框（不保存）。
-  void dismissPendingCustomAction() {
-    _pendingCustomAction = null;
-    notifyListeners();
-  }
-
-  /// 确认保存：把大模型画的图纸落到后端，后端会热重载动作库。
-  Future<bool> savePendingCustomMotion() async {
-    final pending = _pendingCustomAction;
-    if (pending == null) return false;
-    final name = (pending['name'] as String?) ?? '';
-    final motionId = (pending['id'] as String?) ?? '';
-    final config = pending['config'];
-    try {
-      await api.saveCustomMotion(
-        name: name,
-        config: config is Map<String, dynamic> ? config : <String, dynamic>{},
-        motionId: motionId,
-      );
-      addSystemNotice('【系统】好的，我把「$name」记进身体里了～下次直接做给你看。');
-      _pendingCustomAction = null;
-      notifyListeners();
-      return true;
-    } catch (e) {
-      addSystemNotice('保存动作失败：$e');
-      return false;
-    }
-  }
-
-
   /// 防止 3D 窗未启动时每次动作都重复提醒。
   bool _actionBridgeWarned = false;
 

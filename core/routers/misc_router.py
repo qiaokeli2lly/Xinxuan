@@ -12,21 +12,12 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-try:
-    from .. import db, context, novel_injector, vector_store
-    from ..config import settings
-    from ..motion.fallback_rules import capability_state
-    from ..services import memory_service
-    from ..services.chat_service import emotion_from_pad, get_state_panel
-except ImportError:  # 允许在 core 目录下以脚本方式直接运行
-    import db
-    import context
-    import novel_injector
-    import vector_store
-    from config import settings
-    from motion.fallback_rules import capability_state
-    from services import memory_service
-    from services.chat_service import emotion_from_pad, get_state_panel
+import db, metrics
+from services import context, novel_injector
+from config import settings
+from motion.fallback_rules import capability_state
+from services import memory_service
+from services.chat_service import emotion_from_pad, get_state_panel
 
 router = APIRouter()
 
@@ -66,7 +57,7 @@ async def novel_upload(
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(413, "文件过大（上限 20MB）")
 
-    upload_dir = memory_service._uploads_dir()
+    upload_dir = memory_service.uploads_dir()
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     safe_name = Path(file.filename).name
@@ -77,8 +68,8 @@ async def novel_upload(
     book = book_name.strip() or Path(safe_name).stem
     role = character.strip() or book
 
-    sid = memory_service._current_session_id()
-    memory_service._mark_brain_ingesting()
+    sid = memory_service.current_session_id()
+    memory_service.mark_brain_ingesting()
     background_tasks.add_task(memory_service.run_inject_task, str(dest), book,
                               role, sid, "agent_lore", safe_name)
 
@@ -101,6 +92,8 @@ def get_state():
         "emotion": emotion_from_pad(state),
         # 参数能力可观测性：体检失败会进入全支持降级模式，这里必须能看见
         "motion_capability": capability_state(),
+        # 运行期计数器：缓存命中/成本、限流重试、后台静默失败次数
+        "metrics": metrics.snapshot(),
     }
 
 
@@ -190,8 +183,8 @@ def summary_invalidate(message_id: str):
             mid_list.append(item["memory_id"])
     n = 0
     for mid in dict.fromkeys(mid_list):
+        # 失效后检索 SQL 的 is_valid = 1 会自动排除，不需要再维护第二套向量索引
         db.invalidate_memory(mid)
-        vector_store.remove_from_index(mid)
         n += 1
     return {"invalidated_count": n}
 

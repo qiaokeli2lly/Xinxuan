@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { ACTION_RECIPES, getRecipe, registerRecipe, unregisterRecipe } from './actions.js';
+import { ACTION_RECIPES, getRecipe } from './actions.js';
 import { buildActionClip, buildIdleClip } from './animation-clips.js';
 import { IdleMotionLayer } from './idle-motion.js';
 import { IdleMicroDirector } from './idle-micro-director.js';
@@ -17,6 +17,22 @@ const PROCEDURAL_BREATH_ENABLED = false;
 // 旧 actions.json 骨骼 clip 在部分 PMX 转换模型上出现头身/手脚分离。
 // 用户确认先全部停用；表情、眨眼、口型和语音互动不受影响。
 const SKELETAL_ACTIONS_ENABLED = false;
+
+// 用户/聊天命令 → 已逐模型验收的官方 VRMA 片段。
+// 骨骼配方闸门关闭期间，用户明确命令落到这张表；自主待机仍走 idle 调度器。
+// 只映射语义对得上的片段，映射不到就退回表情，绝不播未验收素材。
+const USER_ACTION_VRMA = {
+  wave: 'official_greeting',
+  greet: 'official_greeting',
+  bow: 'official_greeting',
+  spin: 'official_spin',
+  dance: 'official_spin',
+  squat: 'official_squat',
+  showcase: 'official_showcase',
+  peace: 'official_peace',
+  shoot: 'official_shoot',
+  pose: 'official_pose',
+};
 
 // 站立时的“手臂自然下垂”基础姿势；VRM 默认是 T-pose。
 // 正式模型通过 profiles/<model>.json 覆盖，不要把比例写死在每个动作里。
@@ -172,6 +188,7 @@ export class VRMAdapter {
     });
     this._vrmaIdle = new VrmaIdleDirector({ enabled: false });
     this._vrmaStarting = false;
+    this._vrmaUserRequest = false;
     // 表情交叉淡变层；_fxFired 记录当前动作已触发的粒子事件下标。
     this._faceLayers = null;
     this._fxFired = new Set();
@@ -720,6 +737,7 @@ export class VRMAdapter {
     if (this._speech?.active) {
       return { ok: false, reason: 'speech_active' };
     }
+    this._vrmaUserRequest = false;
     this._idleMicro?.interrupt(this.time, 'vrma');
     this.noteInteraction();
     this._idleAction?.fadeOut(FADE_SECONDS);
@@ -742,9 +760,49 @@ export class VRMAdapter {
   }
 
   stopIdleVrma() {
+    this._vrmaUserRequest = false;
     const result = this._vrma?.stop(FADE_SECONDS) || { ok: false };
     this._returnToIdle();
     return result;
+  }
+
+  /**
+   * 用户/聊天明确命令的 VRMA 播放：与自主待机不同，
+   * 说话开始时不打断（beginSpeech 只停自主待机），演完自然回 idle。
+   */
+  _playUserVrma(vrmaId, actionId, recipe, opts = {}) {
+    this._idleMicro?.interrupt(this.time, 'user_vrma');
+    this._idleAction?.fadeOut(FADE_SECONDS);
+    this._currentAction?.fadeOut(FADE_SECONDS);
+    this._currentAction = null;
+    this._currentActionId = null;
+    this._vrmaUserRequest = true;
+    if (recipe.expression) {
+      this._setActionExpression(
+        recipe.expression,
+        opts.expressionWeight ?? 0.7,
+        recipe.duration || 2.0,
+        actionId,
+      );
+    }
+    this._vrma.play(vrmaId, {
+      fadeIn: FADE_SECONDS,
+      fadeOut: FADE_SECONDS,
+      tier: this.motionPolicy?.tier,
+      modelName: this._modelSource,
+      onFinish: (info = {}) => {
+        this._vrmaUserRequest = false;
+        if (!info.interrupted) this._returnToIdle();
+      },
+    }).then((result) => {
+      if (!result?.ok) {
+        this._vrmaUserRequest = false;
+        this._returnToIdle();
+      }
+    }).catch(() => {
+      this._vrmaUserRequest = false;
+      this._returnToIdle();
+    });
   }
 
   /** 把一份 recipe 编译成可播放的 clip entries；内置和自定义共用。 */
@@ -778,45 +836,6 @@ export class VRMAdapter {
     });
     this._actionActions.set(id, entries);
     return true;
-  }
-
-  /** 运行时安装自定义动作；不重启角色窗。 */
-  installRecipe(recipe) {
-    const id = String(recipe?.motion_id || '').trim();
-    if (!id || !this._mixer) return { ok: false, reason: 'not_ready' };
-    if (!registerRecipe(id, recipe)) {
-      return { ok: false, reason: 'invalid_or_builtin', actionId: id };
-    }
-    if (!this._buildRecipeEntries(id, recipe)) {
-      unregisterRecipe(id);
-      this._actionActions.delete(id);
-      return { ok: false, reason: 'empty_tracks', actionId: id };
-    }
-    return { ok: true, actionId: id };
-  }
-
-  /** 从内存移除自定义动作；内置动作不可删。 */
-  removeRecipe(actionId) {
-    const id = String(actionId || '').trim();
-    if (!id || !this._actionActions.has(id)) {
-      return { ok: false, reason: 'unknown_action', actionId: id };
-    }
-    if (!unregisterRecipe(id)) {
-      return { ok: false, reason: 'builtin_action', actionId: id };
-    }
-    if (this._currentActionId === id) {
-      this._currentAction?.fadeOut(FADE_SECONDS);
-      this._currentAction = null;
-      this._currentActionId = null;
-      this.action = null;
-      this._returnToIdle();
-    }
-    for (const entry of this._actionActions.get(id) || []) {
-      entry.action.stop();
-      this._mixer.uncacheAction(entry.action.getClip());
-    }
-    this._actionActions.delete(id);
-    return { ok: true, actionId: id };
   }
 
   _scaleRecipe(recipe, variant = {}) {
@@ -1092,11 +1111,20 @@ export class VRMAdapter {
     this._vrmaIdle?.reset(this.time);
   }
 
-  lookAt(nx, ny) {
-    // 只记录鼠标基础视线；动作偏移和自主张望在 update 中合成。
+  /**
+   * 记录鼠标基础视线；动作偏移和自主张望在 update 中合成。
+   *
+   * 只有「光标在角色身上移动」才算指针活跃（overCharacter=true）：
+   * 用户在别的网页/桌面里动鼠标不算在跟桌宠互动，不应阻止待机动作。
+   * 同时要求坐标真的变化——主进程每 30ms 会重发同一坐标，光标停在角色身上
+   * 不动时不应持续刷新，否则 pointerIdleSeconds 永远≈0。
+   */
+  lookAt(nx, ny, { overCharacter = false } = {}) {
+    const moved = Math.abs(nx - this._lookPointer.x) > 0.003
+      || Math.abs(ny - this._lookPointer.y) > 0.003;
     this._lookPointer.x = nx;
     this._lookPointer.y = ny;
-    this._lastPointerAt = this.time;
+    if (moved && overCharacter) this._lastPointerAt = this.time;
   }
 
   /** 把某根骨骼投影成窗口像素坐标，用于粒子定位；缺骨/背后返回 null。 */
@@ -1308,7 +1336,8 @@ export class VRMAdapter {
 
   beginSpeech({ emotion = null, source = 'audio', weight } = {}) {
     this._idleMicro?.interrupt(this.time, 'speech');
-    if (this._vrma?.isPlaying?.()) this.stopIdleVrma();
+    // 用户点名要看的动作不被说话打断；只停自主待机播放。
+    if (this._vrma?.isPlaying?.() && !this._vrmaUserRequest) this.stopIdleVrma();
     const expression = this._resolveSpeechExpression(emotion);
     const presetWeight = expression === 'sad'
       ? 0.7
@@ -1356,6 +1385,18 @@ export class VRMAdapter {
 
   playAction(actionId, opts = {}) {
     if (!opts.autonomous) this.noteInteraction();
+    // 用户/聊天命令优先走已验收 VRMA；自主待机与表情动作不受影响。
+    const userVrmaId = !opts.autonomous ? USER_ACTION_VRMA[actionId] : null;
+    if (userVrmaId && this.motionPolicy?.idleVrma === true) {
+      const check = this._vrma?.canPlay(userVrmaId, {
+        tier: this.motionPolicy?.tier,
+        modelName: this._modelSource,
+      });
+      if (check?.ok) {
+        this._playUserVrma(userVrmaId, actionId, getRecipe(actionId) || {}, opts);
+        return { ok: true, actionId, via: 'vrma', vrmaId: userVrmaId };
+      }
+    }
     const recipe = getRecipe(actionId);
     if (!recipe) {
       return { ok: false, reason: 'unknown_action', actionId };

@@ -1,6 +1,8 @@
+"""动作基元抽象：参数基元、复合基元、程序化基元与子链接。"""
+
 from abc import ABC, abstractmethod
 from typing import List, Optional, Callable, Tuple
-from .tracks import ParamTrack, TrackInstance
+from motion.tracks import ParamTrack, TrackInstance
 
 class Primitive(ABC):
     def __init__(self, pid, duration, priority=0, is_secondary=False):
