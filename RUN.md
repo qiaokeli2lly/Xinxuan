@@ -157,3 +157,40 @@ powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 
 - `redgirl.vrm` 等模型可能为**个人非商用、禁止修改/再分发**许可；公开源码包、作业运行包或商用发布前必须替换为授权清晰的模型，并不要携带 `data/`、`.env.local`、`node_modules/`、构建产物与 `.git/`。
 - 本项目仅用于个人学习与比赛演示。
+
+---
+
+## 9. 运行包专用：模型准备与数据库恢复
+
+对外分发的源码包**不含任何 `.vrm` 模型**（许可限制），首次运行前需自备模型；数据库以 SQL 导出形式随包提供。
+
+### 9.1 准备角色模型（必需，二选一）
+
+- **方式 A：VRoid Studio 免费导出（推荐）**
+  1. 从官网 <https://vroid.com/studio> 下载安装 VRoid Studio（免费）；
+  2. 新建或打开示例角色，导出为 **VRM 1.0**；
+  3. 将导出的文件放到 `pet_char/assets/vrm/xuanbao.vrm`（`models.json` 默认指向该文件名）。
+- **方式 B：任意自有授权 VRM**
+  1. 把模型放到 `pet_char/assets/vrm/` 下任意文件名，并同步修改 `pet_char/assets/vrm/models.json` 的 `defaultModel` 与 `models` 列表；
+  2. 或先按方式 A 启动，再在角色窗 ☰ → 形象选择 中导入 `.vrm` 热切换。
+
+> 没有模型文件时角色窗会启动失败或空白，这是预期行为，不是代码故障。
+
+### 9.2 恢复数据库（可选）
+
+运行包 `数据库备份/` 内是真实运行库的完整 SQL 导出：
+
+| 文件 | 内容 | 不恢复的后果 |
+|---|---|---|
+| `pet_db.sql` | 对话、记忆、情绪、设置等全部业务数据 | 首次启动自动建空库，功能正常但无历史数据 |
+| `vectors_db.sql` | 记忆向量索引 | 自动重建，首次启动会对记忆重新嵌入 |
+
+恢复方法（在项目根目录，先建 `data/` 目录，且后端未运行）：
+
+```powershell
+New-Item -ItemType Directory -Force -Path data | Out-Null
+core\.venv\Scripts\python.exe -c "import sqlite3; con=sqlite3.connect('data/pet.db'); con.executescript(open(r'数据库备份\pet_db.sql',encoding='utf-8').read()); con.commit(); con.close()"
+core\.venv\Scripts\python.exe -c "import sqlite3; con=sqlite3.connect('data/vectors.db'); con.executescript(open(r'数据库备份\vectors_db.sql',encoding='utf-8').read()); con.commit(); con.close()"
+```
+
+> 路径按 SQL 文件实际位置调整；恢复后再启动后端。
